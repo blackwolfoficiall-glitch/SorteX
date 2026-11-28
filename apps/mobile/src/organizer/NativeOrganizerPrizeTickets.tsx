@@ -46,7 +46,9 @@ const money = new Intl.NumberFormat("pt-BR", {
 const when = new Intl.DateTimeFormat("pt-BR", {
   dateStyle: "short",
   timeStyle: "short",
+  timeZone: "America/Sao_Paulo",
 });
+const number = new Intl.NumberFormat("pt-BR");
 const isoToLocale = (value: string) => when.format(new Date(value));
 const resultLabels = {
   IDENTIFIED: "Identificado",
@@ -148,10 +150,12 @@ export function NativeOrganizerPrizeTickets({
   session,
   campaignId,
   onBrowseCampaignDrafts,
+  onCreateCampaign,
   onOpenDraft,
 }: Props & {
   campaignId?: string;
   onBrowseCampaignDrafts?: () => void;
+  onCreateCampaign?: () => void;
   onOpenDraft?: (campaignId: string) => void;
 }) {
   const theme = usePremiumTheme();
@@ -234,12 +238,18 @@ export function NativeOrganizerPrizeTickets({
           Acompanhe suas cotas
         </Text>
         <Text style={[premiumTypography.body, { color: theme.white }]}>
-          Configure cotas de rascunhos privados. Nas demais campanhas, consulte
-          os resultados e o histórico sem executar apurações, pagamentos ou
-          entregas.
+          Cotas premiadas são números da campanha que valem um prêmio extra.
+          Configure-as em rascunhos ou consulte os resultados das demais campanhas.
         </Text>
       </View>
-      {onOpenDraft && (
+      {campaigns.kind === "ok" && !campaigns.data.length && onCreateCampaign &&
+        <PremiumPanel title="Você ainda não tem campanhas">
+          <Body muted>Crie a primeira campanha para configurar suas cotas premiadas.</Body>
+          <PremiumButton filled title="Criar primeira campanha" onPress={() => {
+            if (isPrizeTicketsSession(client, session)) onCreateCampaign();
+          }} />
+        </PremiumPanel>}
+      {onOpenDraft && !(campaigns.kind === "ok" && !campaigns.data.length) && (
         <PremiumPanel title="Configurar cotas de um rascunho">
           <Body muted>
             Crie, edite ou remova cotas somente em campanhas próprias nunca
@@ -274,11 +284,12 @@ export function NativeOrganizerPrizeTickets({
           <View style={styles.metrics}>
             {Object.entries(prizeTicketIndicators).map(([k, label]) => (
               <View key={k} style={styles.metric}>
-                <Body>{summary.data[k as keyof typeof summary.data]}</Body>
+                <Body>{number.format(summary.data[k as keyof typeof summary.data])}</Body>
                 <Body muted>{label}</Body>
               </View>
             ))}
           </View>
+          {summary.data.expired > 0 && <Body muted>Uma cota pode ter mais de uma reserva vencida.</Body>}
         </PremiumPanel>
       ) : (
         <State title="Resumo" state={summary.kind} retry={reload} />
@@ -297,12 +308,13 @@ export function NativeOrganizerPrizeTickets({
             maxLength={120}
           />
           <PremiumField
-            label="Criadas desde (DD/MM/AAAA, UTC)"
+            label="Criadas desde (dia/mês/ano)"
             value={draft.startDate}
             maxLength={10}
             placeholder="DD/MM/AAAA"
             onChangeText={(startDate) => change({ startDate })}
           />
+          <Body muted>A data de criação segue o horário universal (3 horas à frente de Brasília).</Body>
           <Body>Campanha</Body>
           <View style={styles.choices}>
             <PremiumChoice
@@ -389,7 +401,7 @@ export function NativeOrganizerPrizeTickets({
       {list.kind === "ok" ? (
         <PremiumPanel title="Cotas encontradas">
           <Body>
-            {list.data.total}{" "}
+            {number.format(list.data.total)}{" "}
             {list.data.total === 1
               ? "registro na consulta"
               : "registros na consulta"}

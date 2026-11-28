@@ -75,7 +75,7 @@ export function NativeOrganizerFinance({
   const reload = () => setAttempt((current) => current + 1);
   return (
     <PremiumPage title="Financeiro" top={false} bottom>
-      <PremiumMessage message="Este painel mostra os registros internos da SorteX. Confira recebimentos e prazos de liquidação diretamente no seu gateway." />
+      <PremiumMessage message="Este painel mostra os registros internos da SorteX. Confira o que já caiu na sua conta com a empresa que processa seus pagamentos." />
       {verifiedPrior && (
         <PremiumMessage message="Posição contábil e taxas da última consulta enquanto a nova página do extrato é carregada." />
       )}
@@ -108,7 +108,7 @@ export function NativeOrganizerFinance({
             error
             message={
               state.kind === "unavailable"
-                ? "O financeiro não está disponível nesta versão da API. Nenhum valor foi exibido."
+                ? "Os dados financeiros não estão disponíveis agora. Nenhum valor foi exibido."
                 : "Não foi possível carregar os dados financeiros. Nenhum valor foi exibido. Confira sua conexão e tente novamente."
             }
           />
@@ -171,8 +171,8 @@ function BalanceCards({ balance }: { balance: FinanceBalance }) {
         <MoneyRow label="Receita bruta registrada" value={balance.gross} />
         <MoneyRow label="Receita líquida registrada" value={balance.net} />
         <MoneyRow label="Taxas SorteX" value={balance.platformFees} />
-        <MoneyRow label="Taxas de gateway registradas" value={balance.gatewayFees} />
-        <PremiumMessage message="Os valores do gateway podem incluir estimativas e não comprovam taxas efetivamente cobradas. A receita registrada não é lucro." />
+        <MoneyRow label="Taxas de processamento registradas" value={balance.gatewayFees} />
+        <PremiumMessage message="As taxas de processamento podem ser estimadas. Confira o valor cobrado com a empresa de pagamentos. A receita registrada não é lucro." />
       </PremiumPanel>
     </>
   );

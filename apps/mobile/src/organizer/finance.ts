@@ -4,7 +4,7 @@ export const statementPageSize = 15;
 export const ledgerTypes = {
   GROSS_SALE: "Venda bruta registrada",
   PLATFORM_FEE: "Taxa SorteX",
-  GATEWAY_FEE: "Taxa de gateway registrada",
+  GATEWAY_FEE: "Taxa de processamento registrada",
   ORGANIZER_NET_REVENUE: "Receita líquida lançada",
   REFUND: "Estorno registrado",
   CHARGEBACK: "Contestação registrada",
@@ -70,7 +70,7 @@ const record = (value: unknown): Record<string, unknown> | null =>
     : null;
 const invalid = () =>
   new Error(
-    "A API retornou dados financeiros inválidos. Nenhum valor foi exibido.",
+    "Não foi possível confirmar os dados financeiros. Nenhum valor foi exibido.",
   );
 
 export function parseBalance(value: unknown): FinanceBalance {

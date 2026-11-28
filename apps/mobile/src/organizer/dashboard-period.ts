@@ -52,28 +52,15 @@ function validateRange(start: unknown, end: unknown, today: string): Period | nu
 }
 
 /** Follow the clock of the authenticated response, never the phone or a guessed rebucket. */
-export function dashboardReferenceDay(generatedAt: unknown, legacy: boolean): string | null {
+export function dashboardReferenceDay(generatedAt: unknown): string | null {
   if (typeof generatedAt !== "string") return null;
   const generated = Date.parse(generatedAt);
   if (!Number.isFinite(generated) || new Date(generated).toISOString() !== generatedAt) return null;
-  return legacy ? isoDay(generated) : dayInSaoPaulo(generatedAt);
+  return dayInSaoPaulo(generatedAt);
 }
 
 export function selectedDashboardRange(preset: PeriodKey, custom: Period | null, today: string): Period | null {
   return preset === "custom" ? validateRange(custom?.start, custom?.end, today) : periodFor(preset, today);
-}
-
-/** Old /dashboard rows were grouped by UTC, not Brasília. Use its own clock. */
-export function legacyUtcRange(generatedAt: unknown, preset: PeriodKey, custom: Period | null): Period | null {
-  const today = dashboardReferenceDay(generatedAt, true);
-  return today ? selectedDashboardRange(preset, custom, today) : null;
-}
-
-export function legacyHistoryCovers(generatedAt: unknown, period: Period) {
-  const supported = legacyUtcRange(generatedAt, "year", null);
-  return !!supported &&
-    !!validateRange(period.start, period.end, supported.end) &&
-    period.start >= supported.start;
 }
 
 export function parseRevenueHistory(payload: unknown, period?: Period): DayRevenue[] {
@@ -120,7 +107,7 @@ export async function loadDashboardPeriod(client: DashboardClient, session: Dash
     return { kind: "ok", data: parsePeriodDashboard(payload, period) } as const;
   } catch (error) {
     if (!same()) return { kind: "stale" } as const;
-    if (error instanceof ApiError && error.status === 404) return { kind: "legacy" } as const;
+    if (error instanceof ApiError && error.status === 404) return { kind: "unsupported" } as const;
     throw error;
   }
 }
@@ -153,4 +140,15 @@ export function chartBucketsFor(history: DayRevenue[] | undefined, period: Perio
 
 export function chartFor(history: DayRevenue[], period: Period): number[] {
   return chartBucketsFor(history, period).map(({ revenue }) => revenue);
+}
+
+
+/** The chart never accepts the older UTC revenue series or guesses a missing count. */
+export function dashboardSalesPresentation(period: Period | null, verified: PeriodDashboard | null, noCampaigns: boolean) {
+  const actual = verified && period && verified.period.start === period.start && verified.period.end === period.end
+    ? verified : null;
+  const summary = actual?.summary ?? (period && noCampaigns
+    ? { grossRevenue: 0, paidOrders: 0, participants: 0, soldTickets: 0, averageTicket: 0 } : null);
+  const buckets = summary && summary.grossRevenue > 0 ? chartBucketsFor(actual?.revenueHistory, actual?.period ?? null) : [];
+  return { summary, buckets, hasChart: buckets.some(({ revenue }) => revenue > 0) };
 }

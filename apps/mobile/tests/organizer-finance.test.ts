@@ -72,7 +72,7 @@ test("financial snapshot preserves exact BRL cents, rejects wrong currencies and
     { ...balance, platformFees: "1e+3" },
     { ...missing, pending: "1.00" },
   ])
-    assert.throws(() => parseBalance(result), /dados financeiros inválidos/);
+    assert.throws(() => parseBalance(result), /confirmar os dados financeiros/);
 });
 
 test("statement reflects ledger direction and internal statuses, and rejects contradictory records and pagination", () => {
@@ -98,11 +98,11 @@ test("statement reflects ledger direction and internal statuses, and rejects con
   ])
     assert.throws(
       () => parseStatement({ ...statement, data }, 1, 15),
-      /dados financeiros inválidos/,
+      /confirmar os dados financeiros/,
     );
   assert.throws(
     () => parseStatement(statement, 2, 15),
-    /dados financeiros inválidos/,
+    /confirmar os dados financeiros/,
   );
   assert.throws(
     () =>
@@ -111,7 +111,7 @@ test("statement reflects ledger direction and internal statuses, and rejects con
         1,
         15,
       ),
-    /dados financeiros inválidos/,
+    /confirmar os dados financeiros/,
   );
 });
 
@@ -269,7 +269,7 @@ test("finance pagination distinguishes an empty first page and a page that disap
   });
 });
 
-test("Sacar sai das ações rápidas sem remover Financeiro ou o histórico de auditoria", () => {
+test("Sacar é somente uma explicação e não remove Financeiro ou histórico", () => {
   const read = (pathname: string) => readFileSync(new URL(pathname, import.meta.url), "utf8");
   const dashboard = read("../src/organizer/NativeOrganizerDashboard.tsx");
   const app = read("../App.tsx");
@@ -279,12 +279,13 @@ test("Sacar sai das ações rápidas sem remover Financeiro ou o histórico de a
   assert.doesNotMatch(dashboard, /QuickAction title="Financeiro"/);
   assert.match(navigation, /title: "Financeiro", icon: "📊", route: "OrganizerFinance"/);
   assert.match(app, /onFinance=\{\(\) => navigation.navigate\("OrganizerFinance"\)\}/);
-  assert.doesNotMatch(dashboard + app + navigation, /onPayout|title="Sacar"|title: "Sacar"/);
+  assert.doesNotMatch(dashboard + app + navigation, /onPayout|title:\s*"Sacar"|<QuickAction title="Sacar"[^\n]*onPress=/);
+  assert.match(dashboard, /<QuickAction title="Sacar"[^\n]+unavailableReason=/);
   assert.doesNotMatch(finance, /Disponível na SorteX/);
-  assert.match(finance, /recebimentos e prazos de liquidação diretamente no seu gateway/);
+  assert.match(finance, /Confira o que já caiu na sua conta/);
   assert.match(finance, /Disponibilidade no controle interno/);
   assert.match(finance, /formatFinanceMoney\(balance.available\)/);
-  assert.match(finance, /podem incluir estimativas/);
+  assert.match(finance, /podem ser estimadas/);
   assert.match(finance, /Extrato interno/);
   assert.match(ledger, /PAYOUT_REQUEST: "Solicitação de saque registrada"/);
   assert.match(ledger, /PAYOUT_COMPLETED:/);

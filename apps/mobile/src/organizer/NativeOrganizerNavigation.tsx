@@ -1,12 +1,13 @@
-import React from "react";
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import React, { useState } from "react";
+import { Linking, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import type { BottomTabBarProps } from "@react-navigation/bottom-tabs";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  PremiumButton, PremiumGradient, PremiumPage, premiumShadow, premiumTypography, usePremiumTheme,
+  PremiumButton, PremiumGradient, PremiumMessage, PremiumPage, premiumShadow, premiumTypography, usePremiumDock, usePremiumTheme,
 } from "../theme/premium";
 import { OrganizerIcon } from "./OrganizerIcons";
-import { organizerGroups } from "./premium-navigation";
+import { organizerGroups, organizerWebPanelUrl } from "./premium-navigation";
+import { API_URL } from "../auth/runtime";
 import { NativeOrganizerAdvisor } from "./NativeOrganizerAdvisor";
 
 const tabItems = {
@@ -19,12 +20,14 @@ const tabItems = {
 export function OrganizerTabBar({ state, navigation }: BottomTabBarProps) {
   const t = usePremiumTheme();
   const insets = useSafeAreaInsets();
+  const dock = usePremiumDock();
   const { width } = useWindowDimensions();
   const compact = width - insets.left - insets.right < 350;
   const labelStyle = [styles.tabLabel, compact && styles.tabLabelCompact];
   return (
-    <View style={{ backgroundColor: t.bg, paddingBottom: Math.max(6, insets.bottom),
-      paddingHorizontal: Math.max(8, insets.left, insets.right) }}>
+    <View pointerEvents="box-none" onLayout={({ nativeEvent }) => dock?.reportHeight(nativeEvent.layout.height)}
+      style={[styles.overlay, { paddingBottom: Math.max(6, insets.bottom),
+        paddingHorizontal: Math.max(8, insets.left, insets.right) }]}>
       <View style={[styles.bar, premiumShadow, { backgroundColor: t.surface, borderColor: t.line }]} testID="sortex-organizer-dock">
         {state.routes.map((route, index) => {
           const meta = tabItems[route.name as keyof typeof tabItems];
@@ -87,7 +90,7 @@ export function OrganizerMore({ navigation }: { navigation: any }) {
                 <Pressable accessibilityRole="button" accessibilityLabel={entry.title} accessibilityHint={hint}
                   key={entry.title}
                   onPress={() => {
-                    if ("unavailable" in entry) navigation.navigate("OrganizerModuleStatus", { title: entry.title, message: entry.unavailable });
+                    if ("unavailable" in entry) navigation.navigate("OrganizerModuleStatus", { title: entry.title, message: entry.unavailable, icon: entry.icon });
                     else navigation.navigate(entry.route);
                   }}
                   style={({ pressed }) => [styles.menuCard, { borderColor: t.line, backgroundColor: t.surface,
@@ -116,19 +119,37 @@ export function OrganizerCopilot() {
 export function OrganizerModuleStatus({ route, navigation }: { route: any; navigation: any }) {
   const t = usePremiumTheme();
   return (
-    <PremiumPage title={route.params.title} bottom>
+    <PremiumPage top={false} bottom>
       <View style={[styles.info, { borderColor: t.line, backgroundColor: t.surface }]}>
+        <Text accessible={false} style={[premiumTypography.title, { color: t.accent }]}>{route.params.icon ?? "✦"}</Text>
+        <Text accessibilityRole="header" style={[premiumTypography.section, { color: t.text }]}>Ainda não disponível no app</Text>
         <Text style={[premiumTypography.body, { color: t.muted }]}>{route.params.message}</Text>
-        <PremiumButton title="Voltar" onPress={() => navigation.goBack()} />
+        {organizerWebPanelUrl(API_URL, route.params.title) ?
+          <OrganizerWebPanelButton title={route.params.title} /> : <PremiumButton title="Voltar" onPress={() => navigation.goBack()} />}
       </View>
     </PremiumPage>
   );
 }
 
+export function OrganizerWebPanelButton({ title }: { title: string }) {
+  const url = organizerWebPanelUrl(API_URL, title);
+  const [error, setError] = useState(false);
+  if (!url) return null;
+  return <>
+    <PremiumMessage message="O painel pode pedir que você entre na sua conta." />
+    <PremiumButton title="Abrir no painel web" onPress={() => {
+      setError(false);
+      void Linking.openURL(url).catch(() => setError(true));
+    }} />
+    {error && <PremiumMessage error message="Não foi possível abrir o painel web. Tente novamente." />}
+  </>;
+}
+
 const styles = StyleSheet.create({
+  overlay: { position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 10, paddingTop: 11 },
   bar: { borderWidth: 1, borderRadius: 24, paddingHorizontal: 4, paddingVertical: 4,
     flexDirection: "row", gap: 2, alignItems: "stretch", width: "100%", maxWidth: 700,
-    alignSelf: "center", minHeight: 60, marginTop: 7 },
+    alignSelf: "center", minHeight: 60 },
   tab: { flex: 1, minWidth: 44, minHeight: 48, justifyContent: "center", alignItems: "center",
     borderRadius: 16, paddingHorizontal: 1, paddingVertical: 4, gap: 3 },
   campaignTabCompact: { minWidth: 61 },

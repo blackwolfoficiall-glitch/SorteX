@@ -14,7 +14,7 @@ export const prizeTicketsPageSize = 20;
 export const prizeTicketStates = {
   available: "Disponível",
   reserved: "Reservada",
-  found: "Identificada",
+  found: "Prêmio encontrado",
   paused: "Pausada",
   delivered: "Entrega marcada",
 } as const;
@@ -32,7 +32,7 @@ export const prizeTicketSorts = {
 export const prizeTicketIndicators = {
   all: "Total de cotas",
   ...prizeTicketStates,
-  expired: "Reservas expiradas (registros)",
+  expired: "Reservas vencidas",
 } as const;
 type State = keyof typeof prizeTicketStates;
 type Type = keyof typeof prizeTicketTypes;

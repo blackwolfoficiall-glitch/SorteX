@@ -35,7 +35,7 @@ import { LocationPicker } from "./src/components/LocationPicker";
 import { NativeOrganizerDraft } from "./src/components/NativeOrganizerDraft";
 import { OrganizerDashboardHome } from "./src/organizer/NativeOrganizerDashboard";
 import { NativeOrganizerCampaignDetails, NativeOrganizerCampaignList } from "./src/organizer/NativeOrganizerCampaignWorkspace";
-import { usePremiumTheme } from "./src/theme/premium";
+import { PremiumBackButton, PremiumDockProvider, usePremiumTheme } from "./src/theme/premium";
 import { OrganizerCopilot, OrganizerModuleStatus, OrganizerMore, OrganizerTabBar } from "./src/organizer/NativeOrganizerNavigation";
 import { premiumNotices } from "./src/organizer/premium-navigation";
 import { organizerCampaignShareUrl, shareableSlug } from "./src/organizer/campaign-share";
@@ -159,7 +159,7 @@ function Login({ navigation }: any) {
       )}
       <View style={s.card}>
         <Text style={s.label}>Google e Apple</Text>
-        <Notice message="Indisponíveis: configuração nativa e adaptador seguro da API pendentes. Continue com e-mail." />
+        <Notice message="Entrar com Google ou Apple ainda não está disponível. Continue com e-mail." />
       </View>
       <Field
         label="E-mail"
@@ -569,7 +569,6 @@ function Home({ navigation }: any) {
       onProfile={() => navigation.navigate("OrganizerProfile")}
       onCopilot={() => navigation.navigate("Copilot")}
       onNotifications={() => navigation.navigate("OrganizerModuleStatus", { title: "Notificações", message: premiumNotices["Notificações"] })}
-      onDraw={() => navigation.navigate("OrganizerModuleStatus", { title: "Sortear", message: premiumNotices.Sortear })}
       onShare={() => navigation.navigate("OrganizerShare")}
       onCampaigns={() => navigation.navigate("Campaigns")}
       onFinance={() => navigation.navigate("OrganizerFinance")}
@@ -732,7 +731,7 @@ function CampaignDetail({ route, navigation }: any) {
               onOrder={(order) => navigation.navigate("Order", { item: order, totalNumbers: state.data?.totalNumbers })}
             />
           ) : (
-            <Notice message="Campanha disponível para consulta. Pagamento no aplicativo ainda não está homologado." />
+            <Notice message="Você pode consultar a campanha. O pagamento ainda não está disponível no app." />
           )
         )}
       </Load>
@@ -782,6 +781,7 @@ function OrganizerPrizeTicketsScreen({ route, navigation }: any) {
       session={session}
       campaignId={campaignId}
       onBrowseCampaignDrafts={() => navigation.navigate("Main", { screen: "Campaigns" })}
+      onCreateCampaign={() => navigation.navigate("OrganizerDraft")}
       onOpenDraft={(id) => navigation.navigate("OrganizerDraftPrizes", { campaignId: id })}
     />
   );
@@ -794,7 +794,7 @@ function OrganizerMiniCampaignsScreen() {
     return <Page title="Mini campanhas"><Notice error message="Entre como organizador para consultar suas mini campanhas." /></Page>;
   return <NativeOrganizerMiniCampaigns key={`${session.organizerId}:${session.revision}`} client={client} session={session} />;
 }
-function OrganizerPromotionsScreen({ route }: any) {
+function OrganizerPromotionsScreen({ route, navigation }: any) {
   useSyncExternalStore(client.subscribe, client.snapshot);
   useSyncExternalStore(client.subscribe, client.activeSessionRevision);
   const session = promotionsSession(client);
@@ -803,7 +803,7 @@ function OrganizerPromotionsScreen({ route }: any) {
   const draftCampaignId = typeof route?.params?.draftCampaignId === "string" && route.params.draftCampaignId
     ? route.params.draftCampaignId : undefined;
   return <NativeOrganizerPromotions key={`${session.organizerId}:${session.revision}:${draftCampaignId ?? ""}`}
-    client={client} session={session} draftCampaignId={draftCampaignId} />;
+    client={client} session={session} draftCampaignId={draftCampaignId} onCreateCampaign={() => navigation.navigate("OrganizerDraft")} />;
 }
 function OrganizerFinanceScreen() {
   useSyncExternalStore(client.subscribe, client.snapshot);
@@ -917,13 +917,16 @@ function BuyerOrderDetail({ route, orderId }: any) {
     </Page>
   );
 }
-function OrganizerSettingsScreen({ navigation }: { navigation: { navigate: (route: string) => void } }) {
+function OrganizerSettingsScreen({ navigation, route }: { navigation: { navigate: (route: string) => void }; route: { name: string } }) {
+  const section = route.name === "OrganizerPlan" ? "plan" : route.name === "OrganizerLegal" ? "legal" : "menu";
   useSyncExternalStore(client.subscribe, client.snapshot);
   useSyncExternalStore(client.subscribe, client.activeSessionRevision);
   const session = organizerSettingsSession(client);
   if (!session) return <Page title="Configurações"><Notice error message="Entre como organizador para abrir Configurações." /></Page>;
   return <NativeOrganizerSettings key={`${session.organizerId}:${session.revision}`}
-    client={client} session={session} onProfile={() => navigation.navigate("OrganizerProfile")} />;
+    client={client} session={session} section={section}
+    onProfile={() => navigation.navigate("OrganizerProfile")}
+    onPlan={() => navigation.navigate("OrganizerPlan")} onLegal={() => navigation.navigate("OrganizerLegal")} />;
 }
 function Profile() {
   const auth = useSyncExternalStore(client.subscribe, client.snapshot),
@@ -1049,7 +1052,7 @@ function Profile() {
             />
           )}
         </View>
-        <Notice message="Documentos anteriores preservados. Edição de endereço completo do comprador exige ampliação do contrato da API." />
+        <Notice message="Seus documentos foram preservados. Para alterar o endereço completo, use o painel web." />
         <Button
           title="Salvar perfil"
           busy={busy || (organizer && (brand.loading || !!brand.error))}
@@ -1135,7 +1138,7 @@ function OrganizerShareContent({ revision }: { revision: number }) {
       const url = organizerCampaignShareUrl(API_URL, campaign, result);
       if (client.activeSessionRevision() !== revision) return;
       if (!url) {
-        setInfo("Esta campanha não está disponível no endereço de homologação.");
+        setInfo("Esta campanha não está disponível na prévia privada.");
         return;
       }
       await Share.share({ message: `${campaign.title}\n${url}`, title: campaign.title });
@@ -1149,9 +1152,9 @@ function OrganizerShareContent({ revision }: { revision: number }) {
   };
   return (
     <Page title="Divulgar campanha">
-      {API_URL !== QA_API ? <Notice message="O compartilhamento está disponível somente com a API oficial de homologação." /> :
+      {API_URL !== QA_API ? <Notice message="O compartilhamento só está disponível na versão de teste." /> :
         <Load state={state}>
-          <Notice message="Você escolhe se e para quem enviar. O link de homologação exige acesso à prévia privada." />
+          <Notice message="Você escolhe se e para quem enviar. O link exige acesso à prévia privada." />
           {!!info && <Notice error message={info} />}
           {!published.length && <Notice message="Nenhuma campanha publicada para compartilhar." />}
           {published.map((campaign) => (
@@ -1167,12 +1170,14 @@ function OrganizerShareContent({ revision }: { revision: number }) {
 
 function OrganizerTabs() {
   return (
-    <Tabs.Navigator screenOptions={{ headerShown: false }} tabBar={(props) => <OrganizerTabBar {...props} />}>
-      <Tabs.Screen name="Home" component={Home} options={{ title: "Início" }} />
-      <Tabs.Screen name="Campaigns" component={OrganizerCampaignsTab} options={{ title: "Campanhas" }} />
-      <Tabs.Screen name="Copilot" component={OrganizerCopilot} options={{ title: "Copilot" }} />
-      <Tabs.Screen name="More" component={OrganizerMore} options={{ title: "Mais" }} />
-    </Tabs.Navigator>
+    <PremiumDockProvider>
+      <Tabs.Navigator screenOptions={{ headerShown: false }} tabBar={(props) => <OrganizerTabBar {...props} />}>
+        <Tabs.Screen name="Home" component={Home} options={{ title: "Início" }} />
+        <Tabs.Screen name="Campaigns" component={OrganizerCampaignsTab} options={{ title: "Campanhas" }} />
+        <Tabs.Screen name="Copilot" component={OrganizerCopilot} options={{ title: "Copilot" }} />
+        <Tabs.Screen name="More" component={OrganizerMore} options={{ title: "Mais" }} />
+      </Tabs.Navigator>
+    </PremiumDockProvider>
   );
 }
 
@@ -1235,6 +1240,13 @@ export default function App() {
     headerShadowVisible: false,
     contentStyle: { backgroundColor: premium.bg },
   };
+  const organizerBack = ({ navigation }: { navigation: { goBack: () => void; canGoBack: () => boolean } }) => ({
+    headerBackVisible: false,
+    headerLeft: () => navigation.canGoBack() ? <PremiumBackButton onPress={() => navigation.goBack()} /> : null,
+  });
+  const organizerHeader = (title: string) => ({ navigation }: { navigation: { goBack: () => void; canGoBack: () => boolean } }) => ({
+    ...organizerCampaignHeader, ...organizerBack({ navigation }), title,
+  });
   const auth = useSyncExternalStore(client.subscribe, client.snapshot);
   useEffect(() => {
     void client.restore().catch(() => {});
@@ -1300,23 +1312,27 @@ export default function App() {
                 />
                 {auth.user?.role === "ORGANIZER" && (
                   <>
-                    <Stack.Screen name="OrganizerProfile" component={Profile} options={{ title: "Perfil" }} />
+                    <Stack.Screen name="OrganizerProfile" component={Profile} options={({ navigation }) => ({ ...organizerBack({ navigation }), title: "Perfil" })} />
                     <Stack.Screen name="OrganizerWinners" component={OrganizerWinnersScreen}
-                      options={{ ...organizerCampaignHeader, title: "Ganhadores" }} />
+                      options={organizerHeader("Ganhadores")} />
                     <Stack.Screen name="OrganizerPrizeTickets" component={OrganizerPrizeTicketsScreen}
-                      options={{ ...organizerCampaignHeader, title: "Cotas premiadas" }} />
+                      options={organizerHeader("Cotas premiadas")} />
                     <Stack.Screen name="OrganizerPromotions" component={OrganizerPromotionsScreen}
-                      options={{ ...organizerCampaignHeader, title: "Promoções" }} />
+                      options={organizerHeader("Promoções")} />
                     <Stack.Screen name="OrganizerMiniCampaigns" component={OrganizerMiniCampaignsScreen}
-                      options={{ ...organizerCampaignHeader, title: "Mini campanhas" }} />
-                    <Stack.Screen name="OrganizerModuleStatus" component={OrganizerModuleStatus} options={{ headerShown: false }} />
+                      options={organizerHeader("Mini campanhas")} />
+                    <Stack.Screen name="OrganizerModuleStatus" component={OrganizerModuleStatus} options={({ route, navigation }) =>
+                      organizerHeader(typeof (route.params as {title?: unknown})?.title === "string"
+                        ? (route.params as {title: string}).title : "Recurso")({ navigation })} />
                     <Stack.Screen name="OrganizerSettings" component={OrganizerSettingsScreen}
-                      options={{ ...organizerCampaignHeader, title: "Configurações" }} />
-                    <Stack.Screen name="OrganizerShare" component={OrganizerShareScreen} options={{ title: "Divulgar" }} />
+                      options={organizerHeader("Configurações")} />
+                    <Stack.Screen name="OrganizerPlan" component={OrganizerSettingsScreen} options={organizerHeader("Meu plano")} />
+                    <Stack.Screen name="OrganizerLegal" component={OrganizerSettingsScreen} options={organizerHeader("Central Jurídica")} />
+                    <Stack.Screen name="OrganizerShare" component={OrganizerShareScreen} options={({ navigation }) => ({ ...organizerBack({ navigation }), title: "Divulgar" })} />
                     <Stack.Screen name="OrganizerCampaign" component={OrganizerCampaignScreen}
-                      options={{ ...organizerCampaignHeader, title: "Campanha" }} />
+                      options={organizerHeader("Campanha")} />
                     <Stack.Screen name="OrganizerDraft" component={OrganizerDraftScreen}
-                      options={{ ...organizerCampaignHeader, title: "Editor de campanha" }} />
+                      options={organizerHeader("Editor de campanha")} />
                   </>
                 )}
                 {auth.user?.role === "BUYER" && (
@@ -1340,24 +1356,24 @@ export default function App() {
                 />
                 {auth.user?.role === "ORGANIZER" && (
                   <Stack.Screen name="OrganizerDraftPrizes" component={OrganizerDraftPrizesScreen}
-                    options={{ title: "Cotas premiadas" }} />
+                    options={organizerHeader("Cotas premiadas")} />
                 )}
                 {auth.user?.role === "ORGANIZER" && (
                   <Stack.Screen
                     name="OrganizerFinance"
                     component={OrganizerFinanceScreen}
-                    options={{ ...organizerCampaignHeader, title: "Financeiro" }}
+                    options={organizerHeader("Financeiro")}
                   />
                 )}
                 <Stack.Screen
                   name="CampaignOrders"
                   component={Orders}
-                  options={{ title: "Acompanhamento" }}
+                  options={auth.user?.role === "ORGANIZER" ? organizerHeader("Acompanhamento") : { title: "Acompanhamento" }}
                 />
                 <Stack.Screen
                   name="Order"
                   component={OrderDetail}
-                  options={{ title: "Pedido" }}
+                  options={auth.user?.role === "ORGANIZER" ? organizerHeader("Pedido") : { title: "Pedido" }}
                 />
               </>
             ) : (

@@ -59,18 +59,18 @@ export function NativeOrganizerAdvisor() {
   return (
     <PremiumPage title="SorteX Copilot">
       <Text style={[premiumTypography.body, { color: theme.muted }]}>
-        Consulte indicadores do Dashboard, CRM, Financeiro e SorteX Ads. Nenhuma ação é executada automaticamente.
+        Tire dúvidas e veja análises da sua operação. Nada é executado sem sua confirmação.
       </Text>
       {available ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           <Text style={[premiumTypography.body, { flex: 1, color: theme.text }]}>
-            Usar IA externa com indicadores fictícios agregados.
+            Permitir que um assistente de IA analise um resumo com dados fictícios.
           </Text>
           <Switch accessibilityLabel="Usar IA externa" value={consent} onValueChange={setConsent} />
         </View>
       ) : (
         <Text style={[premiumTypography.body, { color: theme.muted }]}>
-          IA externa indisponível. As respostas usam apenas regras locais.
+          O assistente de IA está indisponível. O app responde com as orientações que já conhece.
         </Text>
       )}
       {!busy && advisorPrompts.map(([module, question]) => (
@@ -84,7 +84,7 @@ export function NativeOrganizerAdvisor() {
           <Text style={[premiumTypography.body, { color: theme.text }]}>{answer.answer}</Text>
           {answer.providerLimited && (
             <Text accessibilityLiveRegion="polite" style={[premiumTypography.body, { color: theme.muted }]}>
-              O provedor externo atingiu um limite de uso. Esta resposta usou apenas regras locais.
+              O assistente de IA atingiu o limite de uso. Esta resposta usa só as orientações do app.
             </Text>
           )}
         </View>
