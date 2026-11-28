@@ -247,6 +247,9 @@ isolated('Administrative campaign block across public read surfaces', () => {
     await expectHidden(path, invisible);
     await expectHidden(path + '/milestones', invisible + '/milestones');
     await expectHidden(path + '/instant-prizes', invisible + '/instant-prizes');
+    for (const endpoint of ['availability', 'numbers', 'promotions']) {
+      await expectHidden(path + '/' + endpoint, invisible + '/' + endpoint);
+    }
     await expectHidden(
       `/public/campaigns/media/${campaignId}/cover`,
       '/public/campaigns/media/never-created/cover',
@@ -316,6 +319,11 @@ isolated('Administrative campaign block across public read surfaces', () => {
       title,
       regulation,
     });
+    for (const endpoint of ['availability', 'numbers', 'promotions']) {
+      const response = await publicPath(path + '/' + endpoint);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toContain('no-store');
+    }
     expect((await track(randomUUID())).status).toBe(201);
     if (web)
       expect(
