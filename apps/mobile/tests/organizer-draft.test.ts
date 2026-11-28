@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { draftWizardStages, changedDraftFields, checkedWizardFields, confirmedDraftWrite } from "../src/domain/organizer-draft-wizard";
-import { draftFields, draftPayload, emptyOrganizerDraft, isEditableOrganizerCampaign,
+import { draftFields, draftPayload, draftRegulationTemplate, draftReviewQuantities, draftSaveFeedback, emptyOrganizerDraft,
+  formatDraftCharacterCount, includeDraftAuthorizationReference, hasUnfilledDraftRegulationPrompt, isEditableOrganizerCampaign,
   listOrganizerDrawTemplates, mayChooseOrganizerDrawTemplate, saveOrganizerCampaign, saveOrganizerDraft } from "../src/domain/organizer-draft";
 
 test("organizer draft converts pt-BR monetary values and preserves editable fields", () => {
@@ -246,4 +248,51 @@ test("sales closing persists with the existing local-time contract and never res
     if (old === undefined) delete process.env.TZ;
     else process.env.TZ = old;
   }
+});
+
+test("draft text examples do not confuse a regulation outline or reference with a verified certificate", async () => {
+  const calls: unknown[] = [];
+  const api = { request: async <T>(_path: string, _method?: string, body?: unknown) => {
+    calls.push(body);
+    return { id: "d", title: "Teste", status: "DRAFT" } as T;
+  } };
+  const fields = { ...emptyOrganizerDraft, title: "Teste", regulation: draftRegulationTemplate };
+  assert.equal(hasUnfilledDraftRegulationPrompt(fields.regulation), true);
+  assert.doesNotThrow(() => checkedWizardFields("info", fields));
+  assert.throws(() => saveOrganizerDraft(api, fields), /Complete ou remova/);
+  assert.deepEqual(calls, []);
+  assert.throws(() => includeDraftAuthorizationReference("texto", "XX/321\nlinha extra"), /uma única linha/);
+  assert.throws(() => includeDraftAuthorizationReference("texto", ""), /uma única linha/);
+  const regulation = includeDraftAuthorizationReference("Meu próprio regulamento. ", "  REF-42/2026 ");
+  assert.equal(regulation, "Meu próprio regulamento.\n\nNúmero de autorização/certificado da promoção: REF-42/2026");
+  assert.throws(() => includeDraftAuthorizationReference(regulation, "REF-43"), /Edite a linha existente/);
+  await saveOrganizerDraft(api, { ...fields, regulation });
+  assert.deepEqual(calls, [{ title: "Teste", description: "", mainPrizeName: "", regulation }]);
+});
+
+test("draft counters and review present localized numbers without altering the numeric inputs", () => {
+  assert.equal(formatDraftCharacterCount("a".repeat(1_001)), "1.001");
+  assert.equal(formatDraftCharacterCount("🎁"), "1");
+  assert.deepEqual(draftReviewQuantities({ totalNumbers: "1000000", numberPrice: "1234,56" }), {
+    quantity: "1.000.000",
+    amount: new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(1234.56),
+  });
+  assert.deepEqual(draftReviewQuantities({ totalNumbers: "1e6", numberPrice: "2,001" }), {
+    quantity: "Não informadas", amount: "Não informado",
+  });
+});
+
+test("persistent save status is announced only after a confirmed write of the currently viewed draft", () => {
+  const source = readFileSync(new URL("../src/components/NativeOrganizerDraft.tsx", import.meta.url), "utf8");
+  assert.match(source, /await saveOrganizerCampaign[\s\S]*?if \(!active\.current \|\| !sameAccount\(\)\) return;[\s\S]*?confirmedDraftWrite[\s\S]*?setSaved\(result !== baseline\)/);
+  const empty = { creationUncertain: false, busy: false, saved: false, dirty: false, copyOnly: false, existing: false };
+  assert.deepEqual(draftSaveFeedback(empty), { message: "O rascunho ainda não foi criado." });
+  assert.deepEqual(draftSaveFeedback({ ...empty, existing: true }), { message: "Nenhuma alteração para salvar." });
+  assert.deepEqual(draftSaveFeedback({ ...empty, busy: true, dirty: true }), { message: "Salvando…" });
+  assert.deepEqual(draftSaveFeedback({ ...empty, saved: true, dirty: true }), { message: "Alterações não salvas." });
+  assert.deepEqual(draftSaveFeedback({ ...empty, saved: true }), { message: "Rascunho salvo.", success: true });
+  assert.deepEqual(draftSaveFeedback({ ...empty, saved: true, copyOnly: true }), { message: "Alterações salvas.", success: true });
+  assert.deepEqual(draftSaveFeedback({ ...empty, creationUncertain: true, saved: true }), {
+    message: "Confira a lista antes de tentar criar novamente.", error: true,
+  });
 });

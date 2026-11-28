@@ -53,6 +53,68 @@ export type OrganizerDraftRecord = {
   salesEndAt?: string | null;
 };
 
+export const draftRegulationTemplate = [
+  "Organização: [informe quem organiza a campanha].",
+  "Participação: [descreva quem pode participar e como].",
+  "Período: [informe as datas de início e encerramento].",
+  "Prêmio e resultado: [descreva o prêmio, como o resultado será divulgado e como será feita a entrega].",
+  "Contato: [informe um canal para dúvidas].",
+].join("\n\n");
+
+const draftRegulationPrompts = draftRegulationTemplate.match(/\[.*?\]/g) ?? [];
+
+export function hasUnfilledDraftRegulationPrompt(value: string) {
+  return draftRegulationPrompts.some((prompt) => value.includes(prompt));
+}
+
+const draftIntegerFormat = new Intl.NumberFormat("pt-BR");
+const draftAmountFormat = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
+export function formatDraftCharacterCount(value: string) {
+  return draftIntegerFormat.format(Array.from(value).length);
+}
+
+export function draftSaveFeedback({
+  creationUncertain, busy, saved, dirty, copyOnly, existing,
+}: {
+  creationUncertain: boolean;
+  busy: boolean;
+  saved: boolean;
+  dirty: boolean;
+  copyOnly: boolean;
+  existing: boolean;
+}): { message: string; success?: boolean; error?: boolean } {
+  if (creationUncertain) return { message: "Confira a lista antes de tentar criar novamente.", error: true };
+  if (busy) return { message: "Salvando…" };
+  if (dirty) return { message: "Alterações não salvas." };
+  if (saved) return { message: copyOnly ? "Alterações salvas." : "Rascunho salvo.", success: true };
+  return { message: existing ? "Nenhuma alteração para salvar." : "O rascunho ainda não foi criado." };
+}
+
+export function draftReviewQuantities(fields: Pick<OrganizerDraftFields, "totalNumbers" | "numberPrice">) {
+  const quantity = /^[0-9]+$/.test(fields.totalNumbers.trim()) ? Number(fields.totalNumbers) : 0;
+  const amount = /^[0-9]+([.,][0-9]{1,2})?$/.test(fields.numberPrice.trim())
+    ? Number(fields.numberPrice.replace(",", ".")) : 0;
+  return {
+    quantity: quantity >= 1 && quantity <= 10_000_000 ? draftIntegerFormat.format(quantity) : "Não informadas",
+    amount: amount >= 0.01 && amount <= 999_999_999_999.99
+      ? draftAmountFormat.format(amount) : "Não informado",
+  };
+}
+
+/** Adds plain text to the existing regulation; it never certifies a campaign. */
+export function includeDraftAuthorizationReference(regulation: string, input: string) {
+  const reference = input.trim();
+  if (!reference || reference.length > 80 || /[\r\n\x00-\x1F]/.test(reference))
+    throw new Error("Digite a referência como consta no documento, em uma única linha.");
+  const label = "Número de autorização/certificado da promoção:";
+  const lines = regulation.trimEnd().split(/\r?\n/);
+  if (lines.some((line) => line.startsWith(label))) {
+    throw new Error("Já há uma referência no texto. Edite a linha existente no regulamento.");
+  }
+  return [regulation.trimEnd(), `${label} ${reference}`].filter(Boolean).join("\n\n");
+}
+
 const amountInput = (value?: number | string | null) =>
   value == null ? "" : String(value).replace(".", ",");
 
@@ -158,6 +220,7 @@ function optionalAmount(value: string, invalidMessage: string, minimum: number) 
 export function draftPayload(fields: OrganizerDraftFields, current?: OrganizerDraftRecord) {
   const copy = campaignCopy(fields);
   const previous = current ? draftFields(current) : undefined;
+
   const changed = (key: keyof OrganizerDraftFields) => fields[key]?.trim() !== previous?.[key]?.trim();
   const quantity = fields.totalNumbers.trim();
   const price = fields.numberPrice.trim();
@@ -225,6 +288,9 @@ export function saveOrganizerDraft(
   draft?: OrganizerDraftRecord,
 ) {
   if (draft && draft.status !== "DRAFT") throw new Error("Este editor salva somente rascunhos.");
+  if (fields.regulation.trim() !== (draft?.regulation ?? "").trim() &&
+      hasUnfilledDraftRegulationPrompt(fields.regulation))
+    throw new Error("Complete ou remova as instruções do modelo no regulamento antes de salvar.");
   const payload = draftPayload(fields, draft);
   if (draft && Object.keys(payload).length === 0) return Promise.resolve(draft);
   return draft

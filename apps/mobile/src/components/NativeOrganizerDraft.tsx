@@ -1,11 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Keyboard, Platform, View } from "react-native";
+import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Platform, Text, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import { ApiError } from "../api/client";
 import { client } from "../auth/runtime";
 import {
   draftFields,
+  draftRegulationTemplate,
+  draftReviewQuantities,
+  draftSaveFeedback,
   emptyOrganizerDraft,
+  formatDraftCharacterCount,
+  includeDraftAuthorizationReference,
   isEditableOrganizerCampaign,
   listOrganizerDrawTemplates,
   mayChooseOrganizerDrawTemplate,
@@ -29,6 +35,7 @@ import {
   PremiumMessage,
   PremiumPage,
   PremiumPanel,
+  premiumTypography,
   usePremiumTheme,
 } from "../theme/premium";
 
@@ -39,6 +46,19 @@ function dateMask(value: string) {
 function timeMask(value: string) {
   const digits = value.replace(/\D/g, "").slice(0, 4);
   return [digits.slice(0, 2), digits.slice(2)].filter(Boolean).join(":");
+}
+
+function CountedDraftField(props: React.ComponentProps<typeof PremiumField> & { value: string }) {
+  const theme = usePremiumTheme();
+  const count = formatDraftCharacterCount(props.value);
+  return (
+    <View style={{ gap: 4 }}>
+      <PremiumField {...props} />
+      <Text style={[premiumTypography.body, { color: theme.muted }]}>
+        {`${count} ${count === "1" ? "caractere" : "caracteres"}`}
+      </Text>
+    </View>
+  );
 }
 
 export function NativeOrganizerDraft({
@@ -72,6 +92,9 @@ export function NativeOrganizerDraft({
   const sendingCover = useRef(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [reference, setReference] = useState("");
+  const [referenceError, setReferenceError] = useState("");
   const [rulesOpen, setRulesOpen] = useState(false);
   const [rules, setRules] = useState<OrganizerDrawTemplate[]>();
   const [rulesBusy, setRulesBusy] = useState(false);
@@ -84,7 +107,8 @@ export function NativeOrganizerDraft({
     e instanceof Error ? e.message : "Não foi possível salvar a campanha.";
 
   const dirty = changedDraftFields(fields, loadedDraft.current);
-  usePreventRemove(dirty || busy || coverBusy, ({ data }) => {
+  const pendingReference = referenceOpen && Boolean(reference.trim());
+  usePreventRemove(dirty || pendingReference || busy || coverBusy, ({ data }) => {
     if (saving.current || sendingCover.current) return;
     Alert.alert("Alterações não salvas", "Volte ao editor para salvar ou saia sem manter estas alterações.", [
       { text: "Continuar editando", style: "cancel" },
@@ -107,6 +131,7 @@ export function NativeOrganizerDraft({
           if (!isEditableOrganizerCampaign(item.status))
             throw new Error("Esta campanha não pode mais ser editada.");
           loadedDraft.current = item;
+          setSaved(false);
           setDraft(item);
           setFields(draftFields(item));
         })
@@ -162,8 +187,21 @@ export function NativeOrganizerDraft({
   const phase = draftWizardStages[step] ?? draftWizardStages[0];
   const wizard = !copyOnly && editable;
   const operationBusy = busy || coverBusy;
+  const reviewQuantities = draftReviewQuantities(fields);
+  const saveFeedback = draftSaveFeedback({
+    creationUncertain,
+    busy,
+    saved,
+    dirty: dirty || pendingReference,
+    copyOnly: Boolean(copyOnly),
+    existing: Boolean(draft),
+  });
   function goStep(next: number) {
     if (saving.current || sendingCover.current) return;
+    if (pendingReference) {
+      setReferenceError("Adicione o número ao texto ou cancele antes de mudar de etapa.");
+      return;
+    }
     Keyboard.dismiss();
     if (next > step) {
       try {
@@ -178,7 +216,12 @@ export function NativeOrganizerDraft({
   }
 
   function save() {
-    if (saving.current || sendingCover.current || creationUncertain || !sameAccount()) return;
+    if (!editable || saving.current || sendingCover.current || creationUncertain || !sameAccount()) return;
+    if (pendingReference) {
+      setReferenceError("Adicione o número ao texto ou cancele antes de salvar.");
+      return;
+    }
+    Keyboard.dismiss();
     saving.current = true;
     setBusy(true);
     setError("");
@@ -200,7 +243,7 @@ export function NativeOrganizerDraft({
         setDraft(result);
         setFields(draftFields(result));
       }
-      setSaved(true);
+      setSaved(result !== baseline);
     })().catch((cause: unknown) => {
       if (!active.current || !sameAccount()) return;
       if (!baseline && (responded || (cause instanceof ApiError &&
@@ -216,8 +259,36 @@ export function NativeOrganizerDraft({
     });
   }
 
-  return (
-    <PremiumPage key={wizard ? phase.key : title} title={title} top={false} bottom avoidKeyboard>
+  function applyRegulationTemplate() {
+    if (operationBusy || !sameAccount()) return;
+    const apply = () => {
+      if (!active.current || saving.current || !sameAccount()) return;
+      update("regulation")(draftRegulationTemplate);
+    };
+    if (fields.regulation.trim()) {
+      Alert.alert("Substituir o regulamento?", "O modelo vai substituir apenas o texto deste campo.", [
+        { text: "Manter meu texto", style: "cancel" },
+        { text: "Usar modelo", onPress: apply },
+      ]);
+    } else {
+      apply();
+    }
+  }
+
+  function addAuthorizationReference() {
+    if (operationBusy || !sameAccount()) return;
+    try {
+      update("regulation")(includeDraftAuthorizationReference(fields.regulation, reference));
+      setReference("");
+      setReferenceError("");
+      setReferenceOpen(false);
+    } catch (cause) {
+      setReferenceError(errorMessage(cause));
+    }
+  }
+
+  const formContent = (
+    <PremiumPage key={wizard ? phase.key : title} title={title} top={false} bottom={!editable}>
       {editable && (
         <PremiumMessage
           message={
@@ -227,34 +298,48 @@ export function NativeOrganizerDraft({
           }
         />
       )}
-      {saved && (
-        <PremiumMessage success message={copyOnly ? "Alterações de texto salvas." : "Rascunho salvo. Nenhuma campanha foi publicada."} />
-      )}
       {!!error && <PremiumMessage error message={error} />}
       {!editable && !draft && campaignId && (
         <PremiumButton title="Tentar carregar novamente" onPress={() => setReload((n) => n + 1)} />
       )}
       {editable && (
         <>
-          {wizard && <PremiumMessage message={`Etapa ${step + 1} de ${draftWizardStages.length}: ${phase.title}`} />}
+          {wizard && (
+            <View style={{ gap: 8 }}>
+              <Text style={[premiumTypography.label, { color: theme.text }]}>
+                {`Etapa ${step + 1} de ${draftWizardStages.length}: ${phase.title}`}
+              </Text>
+              <View
+                accessibilityRole="progressbar"
+                accessibilityLabel="Etapas do editor"
+                accessibilityValue={{ min: 1, max: draftWizardStages.length, now: step + 1 }}
+                style={{ height: 8, borderRadius: 4, backgroundColor: theme.tint, overflow: "hidden" }}
+              >
+                <View style={{ width: `${(step + 1) * 100 / draftWizardStages.length}%`, height: "100%", backgroundColor: theme.accent }} />
+              </View>
+            </View>
+          )}
           {(copyOnly || phase.key === "info") && <PremiumPanel title="Informações da campanha">
             <PremiumField
               testID="sortex-organizer-draft-title"
               label="Título"
+              placeholder="Ex.: Campanha de aniversário"
               value={fields.title}
               onChangeText={update("title")}
               editable={!busy}
               maxLength={120}
             />
-            <PremiumField
+            <CountedDraftField
               label="Resumo público"
+              placeholder="Ex.: Participe da campanha de aniversário e conheça o prêmio."
               value={fields.shortDescription ?? ""}
               onChangeText={update("shortDescription")}
               editable={!busy}
               multiline
             />
-            <PremiumField
+            <CountedDraftField
               label="Descrição completa"
+              placeholder="Ex.: Conte o objetivo da campanha e explique como participar."
               value={fields.description}
               onChangeText={update("description")}
               editable={!busy}
@@ -264,22 +349,54 @@ export function NativeOrganizerDraft({
           {wizard && (
             <>
               {phase.key === "info" && <PremiumPanel title="Regras de participação">
-                <PremiumField
+                <CountedDraftField
                   label="Regulamento"
+                  placeholder="Ex.: Descreva quem pode participar, as datas e como será a entrega do prêmio."
                   value={fields.regulation}
                   onChangeText={update("regulation")}
                   editable={!busy}
                   multiline
                 />
+                <PremiumMessage message="O modelo é um roteiro editável, não uma validação jurídica. Preencha as informações reais da campanha." />
+                <PremiumButton title="Usar modelo" disabled={operationBusy} onPress={applyRegulationTemplate} />
+                <PremiumButton
+                  title="Gerar com IA"
+                  disabled={operationBusy}
+                  onPress={() => Alert.alert("Geração não disponível", "Por enquanto, use o modelo editável ou escreva seu regulamento.")}
+                />
+                {referenceOpen ? (
+                  <>
+                    <PremiumField
+                      label="Número de autorização/certificado da promoção"
+                      placeholder="Como consta no documento"
+                      value={reference}
+                      editable={!operationBusy}
+                      maxLength={80}
+                      onChangeText={(value) => { setReference(value); setReferenceError(""); }}
+                    />
+                    <PremiumMessage message="Adicione somente se for aplicável. A referência não é verificada pelo app e ficará visível no regulamento quando a campanha for publicada." />
+                    {!!referenceError && <PremiumMessage error message={referenceError} />}
+                    <PremiumButton title="Adicionar ao texto" disabled={operationBusy || !reference.trim()} onPress={addAuthorizationReference} />
+                    <PremiumButton title="Cancelar inclusão" disabled={operationBusy} onPress={() => {
+                      setReference("");
+                      setReferenceError("");
+                      setReferenceOpen(false);
+                    }} />
+                  </>
+                ) : (
+                  <PremiumButton title="Incluir número de autorização ou certificado" disabled={operationBusy} onPress={() => setReferenceOpen(true)} />
+                )}
               </PremiumPanel>}
               {phase.key === "prizes" && <PremiumPanel title="Prêmio principal">
                 <PremiumField
                   label="Prêmio principal"
+                  placeholder="Ex.: Bicicleta aro 29"
                   value={fields.mainPrizeName}
                   onChangeText={update("mainPrizeName")}
                   editable={!busy}
                 />
-                <PremiumField
+                <CountedDraftField
+                  placeholder="Ex.: Informe o modelo, as características e o que está incluído."
                   label="Descrição do prêmio"
                   value={fields.mainPrizeDescription}
                   onChangeText={update("mainPrizeDescription")}
@@ -439,7 +556,7 @@ export function NativeOrganizerDraft({
           )}
           {wizard && phase.key === "media" && (
             <>
-              {!draft && <PremiumMessage message="Salve o rascunho antes de enviar a foto da capa." />}
+              {!draft && <PremiumMessage message="A foto poderá ser adicionada assim que o primeiro rascunho for salvo." />}
               <PremiumMessage message={Platform.OS === "web"
                 ? "Use o aplicativo instalado para enviar a capa. A galeria e a identidade avançada estão no painel web."
                 : "Este editor permite enviar a capa. Galeria e identidade visual avançada permanecem no painel web."} />
@@ -480,14 +597,14 @@ export function NativeOrganizerDraft({
           )}
           {wizard && phase.key === "payment" && (
             <PremiumPanel title="Configurações de pagamento">
-              <PremiumMessage message="Nenhum gateway será configurado por este rascunho. A configuração de pagamentos e os testes com o provedor não fazem parte deste editor." />
+              <PremiumMessage message="Salvar este rascunho não configura pagamentos. Use o painel web para revisar as opções disponíveis." />
             </PremiumPanel>
           )}
           {wizard && phase.key === "review" && (
             <PremiumPanel title="Revisão do rascunho">
               <PremiumMessage message={`Campanha: ${fields.title.trim() || "Não informada"}`} />
               <PremiumMessage message={`Prêmio principal: ${fields.mainPrizeName.trim() || "Não informado"}`} />
-              <PremiumMessage message={`Cotas: ${fields.totalNumbers.trim() || "Não informadas"} · Valor: ${fields.numberPrice.trim() ? `R$ ${fields.numberPrice.trim()}` : "Não informado"}`} />
+              <PremiumMessage message={`Cotas: ${reviewQuantities.quantity} · Valor: ${reviewQuantities.amount}`} />
               <PremiumMessage message={`Sorteio: ${fields.drawDate.trim() || "Não informado"} ${fields.drawTime.trim()}`} />
               <PremiumMessage message="Salvar aqui mantém a campanha privada. As exigências de publicação são conferidas separadamente em Situação da campanha." />
             </PremiumPanel>
@@ -498,14 +615,6 @@ export function NativeOrganizerDraft({
           {wizard && step < draftWizardStages.length - 1 && (
             <PremiumButton title="Próxima etapa" filled onPress={() => goStep(step + 1)} disabled={operationBusy} />
           )}
-          <PremiumButton
-            filled={!wizard || phase.key === "review"}
-            testID="sortex-organizer-draft-save"
-            title={copyOnly ? "Salvar campanha" : "Salvar rascunho"}
-            busy={busy}
-            disabled={coverBusy || creationUncertain}
-            onPress={save}
-          />
           {saved && (
             <PremiumButton
               title="Fechar editor"
@@ -516,5 +625,32 @@ export function NativeOrganizerDraft({
         </>
       )}
     </PremiumPage>
+  );
+
+  return (
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: theme.bg }}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+    >
+      {formContent}
+      {editable && (
+        <SafeAreaView
+          edges={["left", "right", "bottom"]}
+          style={{ backgroundColor: theme.surface, borderTopWidth: 1, borderTopColor: theme.line }}
+        >
+          <View style={{ gap: 4, paddingHorizontal: 16, paddingVertical: 8, maxWidth: 720, width: "100%", alignSelf: "center" }}>
+            <PremiumButton
+              filled
+              testID="sortex-organizer-draft-save"
+              title={copyOnly ? "Salvar campanha" : "Salvar rascunho"}
+              busy={busy}
+              disabled={coverBusy || creationUncertain}
+              onPress={save}
+            />
+            <PremiumMessage {...saveFeedback} />
+          </View>
+        </SafeAreaView>
+      )}
+    </KeyboardAvoidingView>
   );
 }
