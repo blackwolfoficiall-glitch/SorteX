@@ -515,8 +515,16 @@ export class AdminService {
         default:
           throw new BadRequestException('Ação inválida.');
       }
-      if (data.status !== undefined) data.editRevision = { increment: 1 };
-      if (data.status === CampaignStatus.PUBLISHED) {
+      const unblocksPublication = dto.action === 'UNBLOCK_PUBLICATION';
+      const restoresVisibility =
+        unblocksPublication &&
+        current.status === CampaignStatus.PUBLISHED &&
+        current.publicationBlocked;
+      const publishes =
+        data.status === CampaignStatus.PUBLISHED || restoresVisibility;
+      if (data.status !== undefined || restoresVisibility)
+        data.editRevision = { increment: 1 };
+      if (publishes) {
         data.authorizationRequired = authorizationForPublication(current);
       }
       let updated: typeof current;
@@ -524,8 +532,13 @@ export class AdminService {
         updated = await tx.campaign.update({
           where: {
             id,
-            ...(data.status === CampaignStatus.PUBLISHED
-              ? { editRevision: current.editRevision, updatedAt: current.updatedAt, status: current.status }
+            ...(publishes || unblocksPublication
+              ? {
+                  editRevision: current.editRevision,
+                  updatedAt: current.updatedAt,
+                  status: current.status,
+                  publicationBlocked: current.publicationBlocked,
+                }
               : {}),
           },
           data,

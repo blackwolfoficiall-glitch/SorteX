@@ -326,6 +326,100 @@ isolated(
       ).rejects.toMatchObject({ status: 400 });
     });
 
+    it('guards visibility restoration without reclassifying published legacy campaigns or draft states', async () => {
+      const buyerEmail = 'buyer-visibility@example.test';
+      await prisma.user.create({
+        data: {
+          name: 'Comprador fictício',
+          email: buyerEmail,
+          password: await hash(password, 4),
+          role: UserRole.BUYER,
+          verified: true,
+        },
+      });
+      const buyer = new SortexClient(base, {
+        read: async () => null,
+        write: async () => {},
+        clear: async () => {},
+      });
+      await buyer.login(buyerEmail, password);
+      const visibleToBuyer = async (id: string) =>
+        (
+          await buyer.request<{ items: Array<{ id: string }> }>('/buyer/campaigns')
+        ).items.some((item) => item.id === id);
+      const unblock = (id: string) =>
+        fetch(`${base}/admin/campaigns/${id}/action`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            action: 'UNBLOCK_PUBLICATION',
+            reason: 'Restabelecimento de visibilidade sintético',
+          }),
+        });
+      const legacy = await makeDraft(null);
+      const required = await makeDraft();
+      const draft = await makeDraft();
+      const publishedAt = new Date('2026-10-21T12:00:00.000Z');
+      for (const [row, authorizationRequired] of [
+        [legacy, false],
+        [required, true],
+      ] as const) {
+        await prisma.campaign.update({
+          where: { id: row.id },
+          data: {
+            status: 'PUBLISHED',
+            publishedAt,
+            publicationBlocked: true,
+            authorizationRequired,
+          },
+        });
+        expect(await visibleToBuyer(row.id)).toBe(false);
+      }
+      await prisma.campaign.update({
+        where: { id: draft.id },
+        data: { publicationBlocked: true },
+      });
+
+      const denied = await unblock(required.id);
+      expect(denied.status).toBe(400);
+      expect(await denied.json()).toMatchObject({
+        message: 'Informe o número de autorização para publicar',
+      });
+      expect(
+        await prisma.campaign.findUniqueOrThrow({ where: { id: required.id } }),
+      ).toMatchObject({ publicationBlocked: true, editRevision: 0 });
+      expect(await visibleToBuyer(required.id)).toBe(false);
+
+      expect([200, 201]).toContain((await unblock(legacy.id)).status);
+      expect(
+        await prisma.campaign.findUniqueOrThrow({ where: { id: legacy.id } }),
+      ).toMatchObject({
+        publishedAt,
+        publicationBlocked: false,
+        authorizationNumber: null,
+        authorizationRequired: false,
+        editRevision: 1,
+      });
+      expect(await visibleToBuyer(legacy.id)).toBe(true);
+      expect([200, 201]).toContain((await unblock(legacy.id)).status);
+      expect(
+        await prisma.campaign.findUniqueOrThrow({ where: { id: legacy.id } }),
+      ).toMatchObject({ editRevision: 1 });
+
+      expect([200, 201]).toContain((await unblock(draft.id)).status);
+      expect(
+        await prisma.campaign.findUniqueOrThrow({ where: { id: draft.id } }),
+      ).toMatchObject({
+        status: 'DRAFT',
+        publicationBlocked: false,
+        editRevision: 0,
+      });
+      expect(await visibleToBuyer(draft.id)).toBe(false);
+    });
+
     it('rejects stale guarded and concurrent edits while preserving the winner and the local typed text', async () => {
       const row = await makeDraft();
       const baseline = await owner.request<OrganizerDraftRecord>(
