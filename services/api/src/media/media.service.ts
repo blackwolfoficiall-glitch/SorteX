@@ -339,9 +339,23 @@ export class MediaService {
     };
   }
   async click(code: string, visitor?: string) {
-    const link = await this.p.shareLink.findUnique({ where: { code } });
+    const link = await this.p.shareLink.findFirst({
+      where: { code, AND: [
+        { OR: [{ campaignId: null }, { campaign: { publicationBlocked: false } }] },
+        { OR: [{ generatedMediaId: null }, { generatedMedia: {
+          OR: [{ campaignId: null }, { campaign: { publicationBlocked: false } }],
+        } }] },
+      ] },
+    });
     if (!link || (link.expiresAt && link.expiresAt < new Date()))
       throw new NotFoundException();
+    // Older custom links can point to a campaign without a campaign FK.
+    // Parse only the local route shape; never dereference the supplied URL.
+    const destinationSlug = this.sharedCampaignSlug(link.destinationUrl);
+    if (destinationSlug && await this.p.campaign.findFirst({
+      where: { slug: destinationSlug, publicationBlocked: true },
+      select: { id: true },
+    })) throw new NotFoundException();
     const hash = visitor
       ? createHash('sha256').update(visitor).digest('hex').slice(0, 24)
       : undefined;
@@ -364,6 +378,17 @@ export class MediaService {
     ]);
     return { destinationUrl: link.destinationUrl };
   }
+  private sharedCampaignSlug(url: string): string | null {
+    try {
+      const match = /^\/(?:campanha|r)\/([^/]+)\/?$/u.exec(
+        new URL(url, 'https://sortex.invalid').pathname,
+      );
+      return match ? decodeURIComponent(match[1]) : null;
+    } catch {
+      return null;
+    }
+  }
+
   async winnerContent(u: AuthenticatedUser, winnerId: string) {
     this.org(u);
     const w = await this.p.winner.findFirst({

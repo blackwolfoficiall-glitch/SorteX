@@ -419,11 +419,24 @@ export class AffiliatesService {
       where: {
         OR: [{ code: dto.code }, { affiliate: { referralCode: dto.code } }],
         affiliate: { status: AffiliateStatus.ACTIVE },
-        program: { status: AffiliateProgramStatus.ACTIVE },
+        AND: [
+          { OR: [{ campaignId: null }, { campaign: { publicationBlocked: false } }] },
+          { program: {
+            status: AffiliateProgramStatus.ACTIVE,
+            OR: [{ campaignId: null }, { campaign: { publicationBlocked: false } }],
+          } },
+        ],
       },
       include: { program: true },
     });
     if (!link) throw new NotFoundException('Link inválido.');
+    // The generic referral form may not have a campaign FK, but a tracked
+    // Sortex landing route must still not point to a blocked campaign.
+    const campaignPath = /^\/(?:campanha|r)\/([a-z0-9-]+)\/?(?:[?#].*)?$/iu.exec(dto.landingPage);
+    if (campaignPath && await this.prisma.campaign.findFirst({
+      where: { slug: campaignPath[1], publicationBlocked: true },
+      select: { id: true },
+    })) throw new NotFoundException('Link inválido.');
     const expiresAt = new Date(
       Date.now() + link.program.cookieDurationDays * 86400000,
     );

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from "react";
 import {
   ActivityIndicator,
+  AppState,
   Linking,
   Platform,
   Share,
@@ -20,6 +21,7 @@ import { recoveryTokenFromUrl } from "./src/auth/callback";
 import { isLoginReady } from "./src/auth/login-input";
 import { StatusBar } from "expo-status-bar";
 import { API_URL, client } from "./src/auth/runtime";
+import { ApiError } from "./src/api/client";
 import {
   Button,
   Choice,
@@ -91,7 +93,7 @@ const message = (e: unknown) =>
   e instanceof Error
     ? e.message
     : "Não foi possível concluir. Tente novamente.";
-function useData<T>(path: string | null) {
+function useData<T>(path: string | null, visibilityPoll = false) {
   const [data, setData] = useState<T | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true),
@@ -104,23 +106,47 @@ function useData<T>(path: string | null) {
       setError("");
       return;
     }
-    setLoading(true);
-    setError("");
-    client
-      .request<T>(path)
-      .then((v) => {
-        if (active) setData(v);
-      })
-      .catch((e) => {
-        if (active) setError(message(e));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    let pending = false;
+    function load(initial = false) {
+      if (pending || !path) return;
+      pending = true;
+      if (initial) {
+        setData(null);
+        setLoading(true);
+        setError("");
+      }
+      void client.request<T>(path)
+        .then((v) => {
+          if (active) {
+            setData(v);
+            setError("");
+          }
+        })
+        .catch((e) => {
+          if (active && (initial || (e instanceof ApiError && [404, 410].includes(e.status)))) {
+            setData(null);
+            setError(visibilityPoll && e instanceof ApiError && [404, 410].includes(e.status)
+              ? "Campanha indisponível" : message(e));
+          }
+        })
+        .finally(() => {
+          pending = false;
+          if (active && initial) setLoading(false);
+        });
+    }
+    load(true);
+    const timer = visibilityPoll ? setInterval(() => {
+      if (AppState.currentState === "active") load();
+    }, 15000) : null;
+    const foreground = visibilityPoll ? AppState.addEventListener("change", (state) => {
+      if (state === "active") load();
+    }) : null;
     return () => {
       active = false;
+      if (timer !== null) clearInterval(timer);
+      foreground?.remove();
     };
-  }, [path, version]);
+  }, [path, version, visibilityPoll]);
   return { data, error, loading, retry: () => setVersion((x) => x + 1) };
 }
 function Load({
@@ -660,10 +686,19 @@ function CampaignDetail({ route, navigation }: any) {
     !focused ? null : organizer
       ? `/campaigns/${encodeURIComponent(item.id)}`
       : `/public/campaigns/${encodeURIComponent(item.slug)}`,
+    !organizer,
   );
   const { shortDescription, description } = state.data ?? {};
   const publicDetail = focused && !organizer && state.data?.id === item.id &&
     state.data?.slug === item.slug && state.data?.status === "PUBLISHED" ? state.data : null;
+  const unavailable = !organizer && (state.error === "Campanha indisponível" || state.data?.publicationBlocked === true);
+  if (unavailable) {
+    return (
+      <Page title="Campanha indisponível">
+        <Notice message="Esta campanha não está disponível no momento." />
+      </Page>
+    );
+  }
   const cover = publicDetail && publicCampaignCoverSource(
     API_URL, publicDetail, process.env.EXPO_PUBLIC_ALLOW_LOCAL_API === "1",
   );

@@ -806,8 +806,8 @@ export class DrawsService {
     });
   }
   async publicVerification(code: string) {
-    const winner = await this.prisma.winner.findUnique({
-      where: { publicVerificationCode: code },
+    const winner = await this.prisma.winner.findFirst({
+      where: { publicVerificationCode: code, campaign: { publicationBlocked: false } },
       include: {
         campaign: {
           include: {
@@ -846,7 +846,7 @@ export class DrawsService {
         },
       },
     });
-    if (winner?.campaignDraw.status !== CampaignDrawStatus.CONFIRMED)
+    if (winner?.campaign.publicationBlocked || winner?.campaignDraw.status !== CampaignDrawStatus.CONFIRMED)
       throw new NotFoundException(
         'Não há prova de ganhador válida para este código.',
       );

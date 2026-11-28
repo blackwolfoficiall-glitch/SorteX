@@ -763,12 +763,12 @@ export class InstantPrizeDetectionService {
       : 'Não informado';
   }
   async publicResults(slug: string) {
-    const visibleCampaign = { slug, status: publicCampaignResultStatus() };
+    const visibleCampaign = { slug, status: publicCampaignResultStatus(), publicationBlocked: false };
     const campaign = await this.prisma.campaign.findFirst({
       where: visibleCampaign,
       select: { id: true },
     });
-    if (!campaign) throw new NotFoundException('Campanha não encontrada.');
+    if (!campaign) throw new NotFoundException('Campanha indisponível');
 
     const items = await this.prisma.instantPrizeResult.findMany({
       where: {

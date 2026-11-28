@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   Patch,
   Post,
@@ -133,7 +134,10 @@ export class MediaController {
 @Controller('share')
 export class ShareController {
   constructor(private readonly m: MediaService) {}
-  @Get(':code') @Public() click(
+  @Get(':code')
+  @Public()
+  @Header('Cache-Control', 'no-store')
+  click(
     @Param('code') code: string,
     @Query('visitor') v?: string,
   ) {

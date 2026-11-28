@@ -34,6 +34,21 @@ const nextConfig: NextConfig = {
         { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
       ],
     }, ...[
+      "/campanha/:path*",
+      "/mini-campanhas/:path*",
+      "/verificar/:path*",
+      "/r/:path*",
+      "/s/:path*",
+      "/api/public/:path*",
+      "/api/draws/public/:path*",
+    ].map((source) => ({
+      source,
+      headers: [
+        { key: "Cache-Control", value: "private, no-store, max-age=0" },
+        { key: "CDN-Cache-Control", value: "no-store" },
+        { key: "Netlify-CDN-Cache-Control", value: "no-store" },
+      ],
+    })), ...[
       "/admin/convite/:path*",
       "/api/admin/invitations/:path*",
       "/afiliado/convite/:path*",

@@ -290,6 +290,7 @@ function CampaignCard({ campaign, busy, actionError, refresh, run, remove }: {
     : "";
   const percent = soldPercent(campaign);
   const isDraft = ["DRAFT", "PENDING_REVIEW"].includes(campaign.status);
+  const visible = campaign.status === "PUBLISHED" && campaign.publicationBlocked !== true;
   const canPublish = isDraft || campaign.status === "PAUSED";
   const canPause = campaign.status === "PUBLISHED";
   const canFinish = ["PUBLISHED", "PAUSED"].includes(campaign.status);
@@ -320,7 +321,7 @@ function CampaignCard({ campaign, busy, actionError, refresh, run, remove }: {
       <div className={styles.cardBody}>
         <div className={styles.cardHeading}>
           <span className={styles.badge} data-tone={statusTone[campaign.status]}>
-            {statusLabel[campaign.status]}
+            {campaign.publicationBlocked === true ? "Bloqueada" : statusLabel[campaign.status]}
           </span>
           <h2 className="sx-premium-section">{cleanTitle(campaign.title)}</h2>
         </div>
@@ -360,7 +361,8 @@ function CampaignCard({ campaign, busy, actionError, refresh, run, remove }: {
           </section>
         )}
 
-        {campaign.status === "PUBLISHED" && (
+        {campaign.publicationBlocked === true && <p className={styles.notice}>Esta campanha não está visível ao público.</p>}
+        {visible && (
           <div className={styles.publicLink}>
             <p>Link da campanha</p>
             <CampaignPublicLink compact slug={campaign.slug} editHref={`/dashboard/campanhas/${campaign.id}/editar`} />
@@ -378,12 +380,12 @@ function CampaignCard({ campaign, busy, actionError, refresh, run, remove }: {
         )}
 
         <div className={styles.actions}>
-          {campaign.status === "PUBLISHED" && isValidCampaignSlug(campaign.slug) && (
+          {visible && isValidCampaignSlug(campaign.slug) && (
             <Link href={`/campanha/${campaign.slug}`} target="_blank" rel="noopener noreferrer" className={styles.primary}>
               <ExternalLink size={16} aria-hidden="true" /> Abrir campanha
             </Link>
           )}
-          {campaign.status === "PUBLISHED" && !isValidCampaignSlug(campaign.slug) && (
+          {visible && !isValidCampaignSlug(campaign.slug) && (
             <Link href={`/dashboard/campanhas/${campaign.id}/editar`} className={styles.control}>Corrigir link</Link>
           )}
           {editable && (
@@ -392,7 +394,7 @@ function CampaignCard({ campaign, busy, actionError, refresh, run, remove }: {
             </Link>
           )}
           <button type="button" className={styles.control} disabled={busy} onClick={() => void run(campaign.id, () => duplicateCampaign(campaign.id))}><Copy size={16} aria-hidden="true" /> Duplicar</button>
-          {campaign.status === "PUBLISHED" && (
+          {visible && (
             <div className={styles.share}>
               <CampaignShare compact label="Compartilhar" title={campaign.title} slug={campaign.slug} />
             </div>

@@ -79,10 +79,11 @@ export class CampaignMilestonesService {
       where: {
         slug,
         status: publicCampaignResultStatus(),
+        publicationBlocked: false,
       },
       select: { id: true, milestoneWinnersRemainEligible: true },
     });
-    if (!campaign) throw new NotFoundException('Campanha não encontrada.');
+    if (!campaign) throw new NotFoundException('Campanha indisponível');
     const milestones = await this.list(campaign.id, false);
     return {
       winnersRemainEligible: campaign.milestoneWinnersRemainEligible,

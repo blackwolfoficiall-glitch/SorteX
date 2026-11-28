@@ -206,7 +206,7 @@ describe('CampaignsService', () => {
       prisma.campaign.findFirst.mockResolvedValue(campaign({ status }));
       await expect(
         service.getMediaFile('campaign-1', 'cover', undefined, owner, 'public'),
-      ).rejects.toBeInstanceOf(ForbiddenException);
+      ).rejects.toBeInstanceOf(NotFoundException);
     },
   );
 
@@ -937,6 +937,7 @@ describe('CampaignsService', () => {
       expect.objectContaining({
         where: {
           status: CampaignStatus.PUBLISHED,
+          publicationBlocked: false,
           category: CampaignCategory.AUTOMOBILE,
         },
       }),

@@ -895,6 +895,7 @@ export class CampaignsService {
     const campaigns = await this.prisma.campaign.findMany({
       where: {
         status: CampaignStatus.PUBLISHED,
+        publicationBlocked: false,
         ...(category ? { category } : {}),
       },
       include: campaignInclude,
@@ -905,10 +906,10 @@ export class CampaignsService {
 
   async getPublic(slug: string) {
     const campaign = await this.prisma.campaign.findFirst({
-      where: { slug, status: CampaignStatus.PUBLISHED },
+      where: { slug, status: CampaignStatus.PUBLISHED, publicationBlocked: false },
       include: campaignInclude,
     });
-    if (!campaign) throw new NotFoundException('Campanha não encontrada.');
+    if (!campaign) throw new NotFoundException('Campanha indisponível');
     const [participants, affiliateProgram] = await Promise.all([
       this.prisma.purchase.groupBy({
         by: ['buyerId'],
@@ -969,6 +970,7 @@ export class CampaignsService {
     const campaigns = await this.prisma.campaign.findMany({
       where: {
         organizerId,
+        publicationBlocked: false,
         status: { in: ['PUBLISHED', 'SOLD_OUT', 'DRAWN', 'FINISHED'] },
       },
       select: {
@@ -1091,24 +1093,27 @@ export class CampaignsService {
     audience: 'public' | 'owner',
   ) {
     const campaign = await this.prisma.campaign.findFirst({
-      where: { id: campaignId },
+      where: { id: campaignId, ...(audience === 'public'
+        ? { status: CampaignStatus.PUBLISHED, publicationBlocked: false }
+        : {}) },
       select: {
         organizerId: true,
         status: true,
+        publicationBlocked: true,
         coverImage: true,
         promotionalVideo: true,
         mainPrizeImage: true,
         milestonePrizes: { select: { imageUrl: true } },
       },
     });
-    if (!campaign) throw new NotFoundException('Campanha não encontrada.');
+    if (!campaign || (audience === 'public' &&
+      (campaign.publicationBlocked || campaign.status !== CampaignStatus.PUBLISHED)))
+      throw new NotFoundException(
+      audience === 'public' ? 'Campanha indisponível' : 'Campanha não encontrada.',
+    );
     const hasPrivateAccess =
       campaign.organizerId === user?.id || user?.role === UserRole.ADMIN;
-    if (
-      audience === 'public'
-        ? campaign.status !== CampaignStatus.PUBLISHED
-        : !hasPrivateAccess
-    ) {
+    if (audience === 'owner' && !hasPrivateAccess) {
       throw new ForbiddenException('Você não pode acessar esta mídia.');
     }
 
@@ -1827,10 +1832,11 @@ export class CampaignsService {
         : organizerProfile?.logoStorageKey
           ? `/organizers/${campaign.organizer.id}/logo`
           : null;
-    const { coverImage, promotionalVideo, mainPrizeImage, ...safeCampaign } =
+    const { coverImage, promotionalVideo, mainPrizeImage, adminNotes, ...safeCampaign } =
       campaign;
     return {
       ...safeCampaign,
+      ...(campaign.publicationBlocked ? {} : { adminNotes }),
       scheduledDrawAt: campaignDrawInstant(campaign)?.toISOString() ?? null,
       salesWindow: campaignSalesWindow(campaign),
       numberPrice: Number(campaign.numberPrice),
@@ -1953,6 +1959,7 @@ export class CampaignsService {
 
   private serializePublic(campaign: CampaignPayload) {
     const {
+      adminNotes: _adminNotes,
       promotionModality: _modality,
       authorizationRequired: _required,
       editRevision: _revision,
