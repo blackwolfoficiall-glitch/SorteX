@@ -115,6 +115,7 @@ isolated('Administrative campaign block across public read surfaces', () => {
         slug,
         mainPrizeName: prize,
         regulation,
+        numberSelectionMode: 'MANUAL',
         status: 'PUBLISHED',
         publishedAt: new Date(Date.now() - 3_600_000),
       },
