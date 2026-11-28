@@ -53,6 +53,7 @@ describe('RouletteService', () => {
 
   it('decide e registra o resultado no backend', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ publicationBlocked: false }]),
       campaign: {
         findUnique: jest
           .fn()

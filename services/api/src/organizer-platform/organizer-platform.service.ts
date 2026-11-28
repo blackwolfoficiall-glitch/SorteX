@@ -1,4 +1,8 @@
 import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
+import {
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -1140,6 +1144,9 @@ export class OrganizerPlatformService {
           throw new NotFoundException(
             'Mini Campanha não encontrada ou indisponível.',
           );
+        assertCampaignOperable(
+          await lockCampaignOperation(tx, item.mainCampaignId),
+        );
         const now = new Date();
         if (item.startsAt && item.startsAt > now)
           throw new BadRequestException(
@@ -1272,15 +1279,21 @@ export class OrganizerPlatformService {
       throw new BadRequestException(
         'Mini Campanha finalizada não pode ser republicada.',
       );
-    const updated = await this.prisma.miniCampaign.update({
-      where: { id },
-      data: {
-        status,
-        ...(action === 'publish'
-          ? { publishedAt: current.publishedAt ?? new Date() }
-          : {}),
-        ...(action === 'finish' ? { finishedAt: new Date() } : {}),
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (action === 'publish')
+        assertCampaignOperable(
+          await lockCampaignOperation(tx, current.mainCampaignId),
+        );
+      return tx.miniCampaign.update({
+        where: { id },
+        data: {
+          status,
+          ...(action === 'publish'
+            ? { publishedAt: current.publishedAt ?? new Date() }
+            : {}),
+          ...(action === 'finish' ? { finishedAt: new Date() } : {}),
+        },
+      });
     });
     await this.audit(
       this.prisma,
@@ -1338,6 +1351,9 @@ export class OrganizerPlatformService {
         'O resultado desta Mini Campanha já foi registrado.',
       );
     const result = await this.prisma.$transaction(async (tx) => {
+      assertCampaignOperable(
+        await lockCampaignOperation(tx, current.mainCampaignId),
+      );
       const created = await tx.miniCampaignResult.create({
         data: {
           miniCampaignId: id,

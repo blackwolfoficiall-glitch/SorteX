@@ -1,4 +1,8 @@
 import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
+import {
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -164,6 +168,8 @@ export class CampaignMilestonesService {
   async evaluateReached(campaignId: string) {
     return this.prisma.$transaction(
       async (tx) => {
+        if ((await lockCampaignOperation(tx, campaignId)).publicationBlocked)
+          return [];
         const campaign = await tx.campaign.findUnique({
           where: { id: campaignId },
           select: {
@@ -275,6 +281,7 @@ export class CampaignMilestonesService {
     });
     if (!milestone) throw new NotFoundException('Meta não encontrada.');
     this.assertOwner(milestone.campaign.organizerId, user);
+    assertCampaignOperable(milestone.campaign);
     if (milestone.status !== CampaignMilestoneStatus.RELEASED)
       throw new BadRequestException(
         'A meta precisa estar liberada e possuir uma fotografia elegível.',
@@ -376,6 +383,9 @@ export class CampaignMilestonesService {
       .update(JSON.stringify(auditPayload))
       .digest('hex');
     return this.prisma.$transaction(async (tx) => {
+      assertCampaignOperable(
+        await lockCampaignOperation(tx, milestone.campaignId),
+      );
       const updated = await tx.campaignMilestonePrize.update({
         where: {
           id,

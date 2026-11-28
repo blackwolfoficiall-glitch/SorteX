@@ -1,3 +1,7 @@
+import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
 import { campaignDrawInstant } from '../campaigns/campaign-sales-window';
 import {
   BadRequestException,
@@ -291,6 +295,7 @@ export class DrawsService {
       executedAt: new Date(),
     };
     const draw = await this.prisma.$transaction(async (tx) => {
+      assertCampaignOperable(await lockCampaignOperation(tx, id));
       const created = await tx.campaignDraw.create({
         data: {
           ...facts,
@@ -323,6 +328,7 @@ export class DrawsService {
     });
     if (!draw) throw new NotFoundException('Execução não encontrada.');
     this.assertOwner(draw.campaign.organizerId, user);
+    assertCampaignOperable(draw.campaign);
     if (draw.status === CampaignDrawStatus.CONFIRMED)
       throw new ConflictException('Sorteio já confirmado.');
     if (draw.status !== CampaignDrawStatus.PENDING_CONFIRMATION)
@@ -347,6 +353,7 @@ export class DrawsService {
     const token = randomBytes(32).toString('hex');
     const verification = randomBytes(8).toString('hex').toUpperCase();
     return this.prisma.$transaction(async (tx) => {
+      assertCampaignOperable(await lockCampaignOperation(tx, id));
       const ticket = await tx.ticket.findFirst({
         where: { id: ticketId, campaignId: id, status: TicketStatus.SOLD },
         include: { buyer: true, purchase: true },
@@ -436,6 +443,7 @@ export class DrawsService {
     rawNumber: string,
   ) {
     const campaign = await this.authorizedCampaign(campaignId, user);
+    assertCampaignOperable(campaign);
     let normalized: number;
     try {
       normalized = this.normalizeLookupNumber(rawNumber, campaign.totalNumbers);
@@ -468,6 +476,7 @@ export class DrawsService {
 
   async lookupAutomaticWinner(campaignId: string, user: AuthenticatedUser) {
     const campaign = await this.authorizedCampaign(campaignId, user);
+    assertCampaignOperable(campaign);
     const existing = await this.prisma.campaignDraw.findUnique({
       where: { campaignId },
       include: { lotteryDraw: true },
@@ -754,14 +763,20 @@ export class DrawsService {
     });
     if (!current) throw new NotFoundException();
     this.assertOwner(current.campaign.organizerId, user);
-    return this.prisma.winner.update({
-      where: { id },
-      data: {
-        status: dto.status,
-        claimedAt: dto.status === WinnerStatus.CLAIMED ? new Date() : undefined,
-        deliveredAt:
-          dto.status === WinnerStatus.DELIVERED ? new Date() : undefined,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      assertCampaignOperable(
+        await lockCampaignOperation(tx, current.campaignId),
+      );
+      return tx.winner.update({
+        where: { id },
+        data: {
+          status: dto.status,
+          claimedAt:
+            dto.status === WinnerStatus.CLAIMED ? new Date() : undefined,
+          deliveredAt:
+            dto.status === WinnerStatus.DELIVERED ? new Date() : undefined,
+        },
+      });
     });
   }
   async confirmReceipt(
@@ -775,14 +790,19 @@ export class DrawsService {
       throw new BadRequestException(
         'O prêmio ainda não foi marcado como entregue.',
       );
-    return this.prisma.winner.update({
-      where: { id },
-      data: {
-        ...dto,
-        status: WinnerStatus.CONFIRMED_BY_WINNER,
-        winnerConfirmedReceipt: true,
-        winnerConfirmedReceiptAt: new Date(),
-      },
+    return this.prisma.$transaction(async (tx) => {
+      assertCampaignOperable(
+        await lockCampaignOperation(tx, winner.campaignId),
+      );
+      return tx.winner.update({
+        where: { id },
+        data: {
+          ...dto,
+          status: WinnerStatus.CONFIRMED_BY_WINNER,
+          winnerConfirmedReceipt: true,
+          winnerConfirmedReceiptAt: new Date(),
+        },
+      });
     });
   }
   async publicVerification(code: string) {
@@ -917,6 +937,7 @@ export class DrawsService {
     });
     if (!campaign) throw new NotFoundException('Campanha não encontrada.');
     this.assertOwner(campaign.organizerId, user);
+    assertCampaignOperable(campaign);
     if (campaign.status !== CampaignStatus.PUBLISHED)
       throw new BadRequestException('A campanha precisa estar publicada.');
     const scheduledDrawAt = campaignDrawInstant(campaign);

@@ -1,4 +1,10 @@
 import {
+  assertCampaignOperable,
+  blockedPaymentReview,
+  lockCampaignOperation,
+  metadataObject,
+} from '../common/campaign-operational-lock';
+import {
   BadGatewayException,
   BadRequestException,
   ConflictException,
@@ -54,6 +60,7 @@ const paymentInclude = {
           title: true,
           coverImage: true,
           organizerId: true,
+          publicationBlocked: true,
         },
       },
     },
@@ -129,9 +136,12 @@ export class PaymentsService {
         amount: true,
         expiresAt: true,
         providerPaymentId: true,
+        metadata: true,
+        campaign: { select: { publicationBlocked: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
+    if (payment) this.assertPaymentOperable(payment.campaign, payment.metadata);
     return payment ? this.nativeSandboxPixRecord(payment) : null;
   }
 
@@ -204,6 +214,7 @@ export class PaymentsService {
     ];
     if (terminalStatuses.includes(payment.status))
       return this.sanitize(payment);
+    this.assertPaymentOperable(payment.purchase.campaign, payment.metadata);
     if (!payment.providerPaymentId) {
       throw new ConflictException(
         'O PIX ainda não foi gerado. Tente gerar o pagamento novamente.',
@@ -638,6 +649,14 @@ export class PaymentsService {
     if (prepared.existing && prepared.payment.providerPaymentId) {
       return prepared.payment;
     }
+    const current = await this.prisma.payment.findUniqueOrThrow({
+      where: { id: prepared.payment.id },
+      select: {
+        metadata: true,
+        campaign: { select: { publicationBlocked: true } },
+      },
+    });
+    this.assertPaymentOperable(current.campaign, current.metadata);
     const provider = this.gateways.get(prepared.payment.provider);
     const names = user.name.trim().split(/\s+/);
     const input = {
@@ -690,32 +709,50 @@ export class PaymentsService {
       ).includes(gatewayResult.status)
         ? PaymentStatus.PROCESSING
         : gatewayResult.status;
-      const updated = await this.prisma.payment.update({
-        where: { id: prepared.payment.id },
-        data: {
-          providerPaymentId: gatewayResult.providerPaymentId,
-          status: storedStatus,
-          pixQrCode: nativeSandbox ? null : gatewayResult.pixQrCode,
-          pixQrCodeBase64: nativeSandbox ? null : gatewayResult.pixQrCodeBase64,
-          pixCopyPaste: nativeSandbox ? null : gatewayResult.pixCopyPaste,
-          boletoUrl: nativeSandbox ? null : gatewayResult.boletoUrl,
-          cardBrand: gatewayResult.cardBrand,
-          cardLastFour: gatewayResult.cardLastFour,
-          installments: gatewayResult.installments ?? card?.installments,
-          failureReason: gatewayResult.failureReason,
-          metadata: {
-            ...this.jsonObject(prepared.payment.metadata),
-            providerStatus: gatewayResult.rawStatus || '',
+      const updated = await this.reconcileSerializable(async (tx) => {
+        const campaign = await lockCampaignOperation(
+          tx,
+          prepared.payment.campaignId,
+        );
+        const latest = await tx.payment.findUniqueOrThrow({
+          where: { id: prepared.payment.id },
+          select: { metadata: true },
+        });
+        const blocked =
+          campaign.publicationBlocked || blockedPaymentReview(latest.metadata);
+        return tx.payment.update({
+          where: { id: prepared.payment.id },
+          data: {
+            providerPaymentId: gatewayResult.providerPaymentId,
+            status: storedStatus,
+            pixQrCode:
+              nativeSandbox || blocked ? null : gatewayResult.pixQrCode,
+            pixQrCodeBase64:
+              nativeSandbox || blocked ? null : gatewayResult.pixQrCodeBase64,
+            pixCopyPaste:
+              nativeSandbox || blocked ? null : gatewayResult.pixCopyPaste,
+            boletoUrl:
+              nativeSandbox || blocked ? null : gatewayResult.boletoUrl,
+            cardBrand: gatewayResult.cardBrand,
+            cardLastFour: gatewayResult.cardLastFour,
+            installments: gatewayResult.installments ?? card?.installments,
+            failureReason: gatewayResult.failureReason,
+            metadata: {
+              ...metadataObject(latest.metadata),
+              ...(blocked && { campaignBlockManualReview: true }),
+              providerStatus: gatewayResult.rawStatus || '',
+            },
+            ...(storedStatus === PaymentStatus.REJECTED
+              ? {
+                  rejectedAt: new Date(),
+                  activePurchaseKey: null,
+                }
+              : {}),
           },
-          ...(storedStatus === PaymentStatus.REJECTED
-            ? {
-                rejectedAt: new Date(),
-                activePurchaseKey: null,
-              }
-            : {}),
-        },
-        include: paymentInclude,
+          include: paymentInclude,
+        });
       });
+      this.assertPaymentOperable(updated.purchase.campaign, updated.metadata);
       await this.auditPayment(
         updated.id,
         user,
@@ -758,6 +795,13 @@ export class PaymentsService {
         if (existing) {
           if (existing.buyerId !== user.id)
             throw new ForbiddenException('Compra pertence a outro usuário.');
+          assertCampaignOperable(
+            await lockCampaignOperation(transaction, existing.campaignId),
+          );
+          this.assertPaymentOperable(
+            existing.purchase.campaign,
+            existing.metadata,
+          );
           if (existing.method !== method)
             throw new ConflictException(
               'Já existe um pagamento ativo com outro método.',
@@ -795,6 +839,9 @@ export class PaymentsService {
           },
         });
         if (!purchase) throw new NotFoundException('Compra não encontrada.');
+        assertCampaignOperable(
+          await lockCampaignOperation(transaction, purchase.campaignId),
+        );
         if (purchase.status !== PurchaseStatus.AWAITING_PAYMENT) {
           throw new BadRequestException(
             'A compra não está aguardando pagamento.',
@@ -1002,6 +1049,61 @@ export class PaymentsService {
         }
         if (!new Prisma.Decimal(gateway.amount).equals(payment.amount)) {
           throw new ConflictException('Valor do webhook divergente.');
+        }
+        const lockedCampaign = await lockCampaignOperation(
+          transaction,
+          payment.campaignId,
+        );
+        const held =
+          lockedCampaign.publicationBlocked ||
+          blockedPaymentReview(payment.metadata);
+        if (
+          held &&
+          gateway.status === PaymentStatus.APPROVED &&
+          !(
+            payment.status === PaymentStatus.APPROVED &&
+            payment.purchase.status === PurchaseStatus.PAID
+          )
+        ) {
+          // Also quarantine campaigns blocked before this moderation workflow
+          // existed; unblocking must never turn a held event into settlement.
+          if (!blockedPaymentReview(payment.metadata)) {
+            await transaction.payment.update({
+              where: { id: payment.id },
+              data: {
+                metadata: {
+                  ...metadataObject(payment.metadata),
+                  campaignBlockManualReview: true,
+                },
+              },
+            });
+          }
+          const id = `blocked-campaign-late-approval:${eventId}`;
+          await transaction.auditLog.upsert({
+            where: { id },
+            create: {
+              id,
+              entityType: 'PAYMENT',
+              entityId: payment.id,
+              action: 'CAMPAIGN_BLOCK_PROVIDER_APPROVAL_REVIEW',
+              metadata: {
+                campaignId: payment.campaignId,
+                eventId,
+                localSettlement: false,
+              },
+            },
+            update: {},
+          });
+          await transaction.paymentEvent.update({
+            where: { id: eventId },
+            data: {
+              paymentId: payment.id,
+              processed: true,
+              processedAt: new Date(),
+              errorMessage: 'CAMPAIGN_BLOCK_MANUAL_REVIEW',
+            },
+          });
+          return { payment, duplicate: false };
         }
         if (gateway.reconciliationIssue) {
           throw new ConflictException(
@@ -1282,7 +1384,18 @@ export class PaymentsService {
     }
   }
 
+  private assertPaymentOperable(
+    campaign: { publicationBlocked?: boolean },
+    metadata: unknown,
+  ) {
+    assertCampaignOperable(campaign);
+    if (blockedPaymentReview(metadata))
+      throw new ConflictException('Pagamento indisponível para análise.');
+  }
+
   private sanitize(payment: PaymentPayload) {
+    const { publicationBlocked, ...campaign } = payment.purchase.campaign;
+    const held = publicationBlocked || blockedPaymentReview(payment.metadata);
     const profileComplete = !payment.purchase.buyer?.email?.endsWith(
       '@temporary.sortex.local',
     );
@@ -1298,10 +1411,10 @@ export class PaymentsService {
       gatewayFee: Number(payment.gatewayFee),
       netAmount: Number(payment.netAmount),
       currency: payment.currency,
-      pixQrCode: payment.pixQrCode,
-      pixQrCodeBase64: payment.pixQrCodeBase64,
-      pixCopyPaste: payment.pixCopyPaste,
-      boletoUrl: payment.boletoUrl,
+      pixQrCode: held ? null : payment.pixQrCode,
+      pixQrCodeBase64: held ? null : payment.pixQrCodeBase64,
+      pixCopyPaste: held ? null : payment.pixCopyPaste,
+      boletoUrl: held ? null : payment.boletoUrl,
       cardLastFour: payment.cardLastFour,
       cardBrand: payment.cardBrand,
       installments: payment.installments,
@@ -1327,7 +1440,7 @@ export class PaymentsService {
                 status: ticket.status,
               }))
             : [],
-        campaign: payment.purchase.campaign,
+        campaign,
       },
     };
   }

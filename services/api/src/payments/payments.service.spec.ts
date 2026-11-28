@@ -131,11 +131,17 @@ describe('PaymentsService', () => {
 
   beforeEach(() => {
     prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([{ publicationBlocked: false }]),
       payment: {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
         findMany: jest.fn(),
-        findUniqueOrThrow: jest.fn(),
+        findUniqueOrThrow: jest
+          .fn()
+          .mockResolvedValue({
+            ...payment(),
+            campaign: { publicationBlocked: false },
+          }),
         create: jest.fn(),
         update: jest.fn(),
         count: jest.fn(),
@@ -313,6 +319,10 @@ describe('PaymentsService', () => {
       prisma.payment.update.mockResolvedValue(
         payment({ status: PaymentStatus.PROCESSING }),
       );
+      prisma.payment.findUniqueOrThrow.mockResolvedValue({
+        campaign: { publicationBlocked: false },
+        metadata: { nativeSandboxPix: true },
+      });
       const result = await service.createNativeSandboxPix(buyer, data);
       expect(result).toMatchObject({
         purchaseId: data.purchaseId,

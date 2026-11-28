@@ -56,8 +56,16 @@ describe('Free staging never calls paid integrations', () => {
   it('simulates advertising even if restored integration data says connected', async () => {
     const fetch = jest.spyOn(globalThis, 'fetch');
     const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([{ publicationBlocked: false }]),
+      $transaction: jest.fn((callback) => callback(prisma)),
       sortexAdCampaign: {
-        findFirst: jest.fn().mockResolvedValue({ id: 'ad-test' }),
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({
+            id: 'ad-test',
+            campaignId: 'c1',
+            campaign: { publicationBlocked: false },
+          }),
         update: jest.fn().mockResolvedValue({ id: 'ad-test' }),
       },
       organizerIntegration: {

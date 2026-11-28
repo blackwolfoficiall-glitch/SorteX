@@ -1,4 +1,8 @@
 import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
+import {
   BadRequestException,
   Injectable,
   NotFoundException,
@@ -22,6 +26,7 @@ export class MetaAdsService {
       include: { campaign: true },
     });
     if (!ad) throw new NotFoundException('Divulgação não encontrada.');
+    assertCampaignOperable(ad.campaign);
     const integration = await this.prisma.organizerIntegration.findUnique({
       where: {
         organizerId_type: {
@@ -36,9 +41,12 @@ export class MetaAdsService {
       integration.sandbox ||
       integration.status !== OrganizerIntegrationStatus.CONNECTED
     ) {
-      const updated = await this.prisma.sortexAdCampaign.update({
-        where: { id },
-        data: { status: SortexAdStatus.SANDBOX_ACTIVE },
+      const updated = await this.prisma.$transaction(async (tx) => {
+        assertCampaignOperable(await lockCampaignOperation(tx, ad.campaignId));
+        return tx.sortexAdCampaign.update({
+          where: { id },
+          data: { status: SortexAdStatus.SANDBOX_ACTIVE },
+        });
       });
       await this.audit(user, id, 'SORTEX_AD_SANDBOX_PUBLISHED');
       return {
@@ -269,8 +277,10 @@ export class MetaAdsService {
   ) {
     const ad = await this.prisma.sortexAdCampaign.findFirst({
       where: { id, organizerId: user.id },
+      include: { campaign: { select: { publicationBlocked: true } } },
     });
     if (!ad) throw new NotFoundException('Divulgação não encontrada.');
+    if (action === 'activate') assertCampaignOperable(ad.campaign);
     if (!ad.externalAdId) return null;
     const integration = await this.prisma.organizerIntegration.findUnique({
         where: {

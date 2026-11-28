@@ -1,3 +1,9 @@
+import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+  metadataObject,
+} from '../common/campaign-operational-lock';
+import { releaseUnusedCouponCapacity } from '../purchases/coupon-release';
 import { authorizationForPublication } from '../campaigns/campaign-modality';
 import { isValidCnpj } from '../common/brazilian-documents';
 import {
@@ -458,10 +464,19 @@ export class AdminService {
     admin: AuthenticatedUser,
   ) {
     return this.prisma.$transaction(async (tx) => {
+      if (
+        dto.action === 'BLOCK_PUBLICATION' ||
+        dto.action === 'UNBLOCK_PUBLICATION'
+      )
+        await lockCampaignOperation(tx, id);
       const current = await tx.campaign.findUnique({ where: { id } });
       if (!current) throw new NotFoundException();
       const data: Prisma.CampaignUpdateInput = {
-        adminNotes: dto.note ?? dto.reason,
+        adminNotes: ['BLOCK_PUBLICATION', 'UNBLOCK_PUBLICATION'].includes(
+          dto.action,
+        )
+          ? undefined
+          : (dto.note ?? dto.reason),
       };
       switch (dto.action) {
         case 'APPROVE':
@@ -522,7 +537,9 @@ export class AdminService {
         current.publicationBlocked;
       const publishes =
         data.status === CampaignStatus.PUBLISHED || restoresVisibility;
-      if (data.status !== undefined || restoresVisibility)
+      const blocksPublication =
+        dto.action === 'BLOCK_PUBLICATION' && !current.publicationBlocked;
+      if (data.status !== undefined || restoresVisibility || blocksPublication)
         data.editRevision = { increment: 1 };
       if (publishes) {
         data.authorizationRequired = authorizationForPublication(current);
@@ -544,10 +561,17 @@ export class AdminService {
           data,
         });
       } catch (error) {
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
-          throw new ConflictException('A campanha mudou. Atualize antes de publicar.');
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2025'
+        )
+          throw new ConflictException(
+            'A campanha mudou. Atualize antes de publicar.',
+          );
         throw error;
       }
+      if (blocksPublication)
+        await this.holdBlockedCampaignOperations(tx, updated.id, admin.id);
       await this.audit(
         tx,
         'Campaign',
@@ -563,12 +587,122 @@ export class AdminService {
           userId: current.organizerId,
           type: 'CAMPAIGN_ADMIN_ACTION',
           title: 'Atualização da campanha',
-          message: `A campanha ${current.title} recebeu a ação ${dto.action}.`,
-          data: { campaignId: id, reason: dto.reason },
+          message:
+            dto.action === 'BLOCK_PUBLICATION'
+              ? 'Esta campanha não está visível ao público.'
+              : dto.action === 'UNBLOCK_PUBLICATION'
+                ? 'O bloqueio de publicação foi removido.'
+                : `A campanha ${current.title} recebeu a ação ${dto.action}.`,
+          data: {
+            campaignId: id,
+            ...(['BLOCK_PUBLICATION', 'UNBLOCK_PUBLICATION'].includes(
+              dto.action,
+            )
+              ? {}
+              : { reason: dto.reason }),
+          },
         },
       });
       return this.serialize(updated);
     });
+  }
+  /** Keep payment-linked inventory held until a provider proves it safe to release.
+   * Confirmed amounts and tickets are not reversed by moderation. No vendor
+   * operation is issued from this transaction. */
+  private async holdBlockedCampaignOperations(
+    tx: Prisma.TransactionClient,
+    campaignId: string,
+    adminId: string,
+  ) {
+    const open = {
+      in: ['RESERVED', 'AWAITING_PAYMENT'] as (
+        'RESERVED' | 'AWAITING_PAYMENT'
+      )[],
+    };
+    const reservations = await tx.purchase.findMany({
+      where: { campaignId, status: open, payments: { none: {} } },
+      select: { id: true },
+    });
+    const ids = reservations.map(({ id }) => id);
+    if (ids.length) {
+      const now = new Date();
+      const updated = await tx.purchase.updateMany({
+        where: { id: { in: ids }, status: open, payments: { none: {} } },
+        data: { status: 'CANCELLED', cancelledAt: now },
+      });
+      if (updated.count !== ids.length)
+        throw new ConflictException(
+          'As reservas mudaram. Tente bloquear novamente.',
+        );
+      const released = await tx.ticket.deleteMany({
+        where: { purchaseId: { in: ids }, status: 'RESERVED' },
+      });
+      if (released.count) {
+        await tx.$executeRaw`
+          UPDATE "Campaign" SET "reservedNumbers" = GREATEST(0, "reservedNumbers" - ${released.count})
+          WHERE id = ${campaignId}
+        `;
+      }
+      await releaseUnusedCouponCapacity(tx, ids);
+    }
+    const payments = await tx.payment.findMany({
+      where: { campaignId, purchase: { status: { in: [...open.in, 'PAID'] } } },
+      select: { id: true, metadata: true, status: true },
+      orderBy: { id: 'asc' },
+    });
+    for (const payment of payments) {
+      if (payment.status !== 'APPROVED') {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            metadata: {
+              ...metadataObject(payment.metadata),
+              campaignBlockManualReview: true,
+            },
+          },
+        });
+      }
+      const id = `blocked-campaign-payment-review:${payment.id}`;
+      await tx.auditLog.upsert({
+        where: { id },
+        create: {
+          id,
+          entityType: 'PAYMENT',
+          entityId: payment.id,
+          action: 'CAMPAIGN_BLOCK_PAYMENT_REVIEW',
+          actorUserId: adminId,
+          metadata: {
+            campaignId,
+            phase:
+              payment.status === 'APPROVED'
+                ? 'CONFIRMED_REVIEW'
+                : 'PROVIDER_CLOSURE_REQUIRED',
+          },
+        },
+        update: {},
+      });
+    }
+    // Dispatch is effectively paused by its campaign guard, retaining any
+    // deliberate organizer status or scheduled work without recreating rows.
+    const external = await tx.sortexAdCampaign.findMany({
+      where: { campaignId, externalAdId: { not: null } },
+      select: { id: true },
+    });
+    for (const ad of external) {
+      const id = `blocked-campaign-ad-review:${ad.id}`;
+      await tx.auditLog.upsert({
+        where: { id },
+        update: {},
+        create: {
+          id,
+          entityType: 'SORTEX_AD',
+          entityId: ad.id,
+          action: 'CAMPAIGN_BLOCK_REMOTE_PAUSE_REVIEW',
+          actorUserId: adminId,
+          metadata: { campaignId, remotePauseConfirmed: false },
+        },
+      });
+    }
   }
   async payments(q: PaymentListDto) {
     const where: Prisma.PaymentWhereInput = {
@@ -848,24 +982,29 @@ export class AdminService {
   ) {
     const current = await this.prisma.winner.findUnique({ where: { id } });
     if (!current) throw new NotFoundException();
-    const next = await this.prisma.winner.update({
-      where: { id },
-      data: {
-        status: dto.status,
-        publicDisclosureAuthorized: dto.publicDisclosureAuthorized,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      assertCampaignOperable(
+        await lockCampaignOperation(tx, current.campaignId),
+      );
+      const next = await tx.winner.update({
+        where: { id },
+        data: {
+          status: dto.status,
+          publicDisclosureAuthorized: dto.publicDisclosureAuthorized,
+        },
+      });
+      await this.audit(
+        tx,
+        'Winner',
+        id,
+        'WINNER_ADMIN_REVIEW',
+        admin,
+        current,
+        next,
+        dto.reason,
+      );
+      return next;
     });
-    await this.audit(
-      this.prisma,
-      'Winner',
-      id,
-      'WINNER_ADMIN_REVIEW',
-      admin,
-      current,
-      next,
-      dto.reason,
-    );
-    return next;
   }
   content() {
     return Promise.all([

@@ -1,4 +1,8 @@
 import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
+import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -47,6 +51,7 @@ const purchaseInclude = {
       title: true,
       coverImage: true,
       organizerId: true,
+      publicationBlocked: true,
     },
   },
   promotion: {
@@ -140,6 +145,7 @@ export class PurchasesService {
     });
     if (existing && existing.buyerId !== buyerId)
       throw new ConflictException('Chave de idempotência já utilizada.');
+    if (existing) assertCampaignOperable(existing.campaign);
     return existing ? this.serialize(existing) : null;
   }
 
@@ -153,6 +159,9 @@ export class PurchasesService {
       try {
         const result = await this.prisma.$transaction(
           async (transaction) => {
+            assertCampaignOperable(
+              await lockCampaignOperation(transaction, input.campaignId),
+            );
             await this.expiration.expireDueInTransaction(
               transaction,
               input.campaignId,
@@ -590,6 +599,7 @@ export class PurchasesService {
       drawTime?: string | null;
       drawTimeZone?: string | null;
       purchasesBlocked: boolean;
+      publicationBlocked?: boolean;
       organizer?: {
         organizerProfile?: {
           paymentsBlocked: boolean;
@@ -599,6 +609,7 @@ export class PurchasesService {
     },
     user: AuthenticatedUser,
   ) {
+    assertCampaignOperable(campaign);
     if (campaign.status !== CampaignStatus.PUBLISHED)
       throw new BadRequestException('Esta campanha não aceita compras.');
     if (campaign.purchasesBlocked)
@@ -698,9 +709,13 @@ export class PurchasesService {
 
   private async publicCampaign(slug: string) {
     const campaign = await this.prisma.campaign.findFirst({
-      where: { slug, status: CampaignStatus.PUBLISHED },
+      where: {
+        slug,
+        status: CampaignStatus.PUBLISHED,
+        publicationBlocked: false,
+      },
     });
-    if (!campaign) throw new NotFoundException('Campanha não encontrada.');
+    if (!campaign) throw new NotFoundException('Campanha indisponível.');
     return campaign;
   }
 
@@ -726,11 +741,15 @@ export class PurchasesService {
       total: Prisma.Decimal;
       status: PurchaseStatus;
       tickets: unknown[];
+      campaign?: { publicationBlocked?: boolean; [key: string]: unknown };
       buyer?: { email: string };
     },
   >(purchase: T) {
+    const { publicationBlocked: _privateFlag, ...campaign } =
+      purchase.campaign ?? {};
     return {
       ...purchase,
+      ...(purchase.campaign && { campaign }),
       unitPrice: Number(purchase.unitPrice),
       subtotal: Number(purchase.subtotal),
       discount: Number(purchase.discount),

@@ -1,3 +1,5 @@
+import { PaymentGatewayService } from '../src/payments/gateways/payment-gateway.service';
+import { PaymentsService } from '../src/payments/payments.service';
 import type { INestApplication } from '@nestjs/common';
 import { AdminTeamRole, UserRole } from '@prisma/client';
 import { hash } from 'bcrypt';
@@ -345,7 +347,9 @@ isolated(
       await buyer.login(buyerEmail, password);
       const visibleToBuyer = async (id: string) =>
         (
-          await buyer.request<{ items: Array<{ id: string }> }>('/buyer/campaigns')
+          await buyer.request<{ items: Array<{ id: string }> }>(
+            '/buyer/campaigns',
+          )
         ).items.some((item) => item.id === id);
       const unblock = (id: string) =>
         fetch(`${base}/admin/campaigns/${id}/action`, {
@@ -492,6 +496,200 @@ isolated(
       expect(await owner.request(`/campaigns/${row.id}`)).toMatchObject({
         editRevision: 2,
       });
+    });
+    it('closes unfunded reservations, quarantines provider activity and restores new checkout without reopening held payment', async () => {
+      const row = await makeDraft('without-reference');
+      await prisma.campaign.update({
+        where: { id: row.id },
+        data: {
+          status: 'PUBLISHED',
+          publishedAt: new Date(),
+          salesStartAt: new Date('2020-01-01T00:00:00.000Z'),
+        },
+      });
+      const email = `block-buyer-${randomUUID()}@example.test`;
+      const buyerUser = await prisma.user.create({
+        data: {
+          name: 'Comprador sintético',
+          email,
+          password: await hash(password, 4),
+          role: 'BUYER',
+          verified: true,
+        },
+      });
+      const buyer = new SortexClient(base, {
+        read: async () => null,
+        write: async () => {},
+        clear: async () => {},
+      });
+      await buyer.login(email, password);
+      const reserve = (key = randomUUID()) =>
+        buyer.request<{ id: string }>('/purchases/reserve-random', 'POST', {
+          campaignId: row.id,
+          quantity: 1,
+          idempotencyKey: key,
+        });
+      const idempotencyKey = randomUUID();
+      const plain = await reserve(idempotencyKey);
+      const held = await reserve();
+      const previous = await reserve();
+      await prisma.purchase.update({
+        where: { id: previous.id },
+        data: { status: 'PAID', confirmedAt: new Date() },
+      });
+      await prisma.ticket.updateMany({
+        where: { purchaseId: previous.id },
+        data: { status: 'SOLD', reservedUntil: null },
+      });
+      await prisma.campaign.update({
+        where: { id: row.id },
+        data: {
+          reservedNumbers: { decrement: 1 },
+          soldNumbers: { increment: 1 },
+        },
+      });
+      const createPayment = async (
+        purchaseId: string,
+        status: 'PENDING' | 'APPROVED',
+      ) =>
+        prisma.payment.create({
+          data: {
+            buyerId: buyerUser.id,
+            purchaseId,
+            campaignId: row.id,
+            organizerId: ownerId,
+            provider: 'MERCADO_PAGO',
+            providerPaymentId: randomUUID(),
+            externalReference: randomUUID(),
+            activePurchaseKey: purchaseId,
+            method: 'PIX',
+            status,
+            amount: 1,
+            netAmount: 1,
+            pixCopyPaste: 'SYNTHETIC_ONLY',
+          },
+        });
+      const pending = await createPayment(held.id, 'PENDING');
+      const approved = await createPayment(previous.id, 'APPROVED');
+      const moderate = (action: 'BLOCK_PUBLICATION' | 'UNBLOCK_PUBLICATION') =>
+        fetch(`${base}/admin/campaigns/${row.id}/action`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action, reason: 'Motivo interno sintético' }),
+        });
+      expect((await moderate('BLOCK_PUBLICATION')).status).toBe(201);
+      expect(
+        await prisma.purchase.findUniqueOrThrow({ where: { id: plain.id } }),
+      ).toMatchObject({ status: 'CANCELLED' });
+      expect(
+        await prisma.ticket.count({ where: { purchaseId: plain.id } }),
+      ).toBe(0);
+      expect(
+        await prisma.purchase.findUniqueOrThrow({ where: { id: held.id } }),
+      ).toMatchObject({ status: 'AWAITING_PAYMENT' });
+      expect(
+        await prisma.ticket.count({
+          where: { purchaseId: held.id, status: 'RESERVED' },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.payment.findUniqueOrThrow({ where: { id: approved.id } }),
+      ).toMatchObject({ status: 'APPROVED' });
+      expect(
+        await prisma.auditLog.count({
+          where: {
+            entityType: 'PAYMENT',
+            entityId: { in: [approved.id, pending.id] },
+            action: 'CAMPAIGN_BLOCK_PAYMENT_REVIEW',
+          },
+        }),
+      ).toBe(2);
+      await expect(reserve()).rejects.toMatchObject({
+        status: 409,
+        message: 'Campanha indisponível.',
+      });
+      await expect(reserve(idempotencyKey)).rejects.toMatchObject({
+        status: 409,
+      });
+      await expect(
+        buyer.request('/payments/pix', 'POST', {
+          purchaseId: held.id,
+          acceptedTerms: true,
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      await expect(
+        buyer.request(`/payments/${pending.id}`),
+      ).resolves.toMatchObject({ pixCopyPaste: null });
+      await expect(
+        owner.request(`/campaigns/${row.id}/draw/execute`, 'POST', {
+          lotteryDrawId: 'unused-local',
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(await owner.request(`/campaigns/${row.id}`)).toMatchObject({
+        id: row.id,
+        publicationBlocked: true,
+      });
+
+      const gateway = app!.get(PaymentGatewayService).get('MERCADO_PAGO');
+      const validate = jest
+        .spyOn(gateway, 'validateWebhook')
+        .mockReturnValue(undefined);
+      const parse = jest.spyOn(gateway, 'parseWebhookEvent');
+      const get = jest.spyOn(gateway, 'getPaymentStatus').mockResolvedValue({
+        providerPaymentId: pending.providerPaymentId!,
+        externalReference: pending.externalReference,
+        status: 'APPROVED',
+        method: 'PIX',
+        amount: '1.00',
+      });
+      try {
+        const recorded = async () => {
+          parse.mockReturnValue({
+            providerEventId: randomUUID(),
+            eventType: 'SYNTHETIC_APPROVAL',
+            resourceId: pending.providerPaymentId!,
+            payload: {},
+          });
+          await app!
+            .get(PaymentsService)
+            .handleMercadoPagoWebhook({ body: {} });
+        };
+        await recorded();
+        expect((await moderate('UNBLOCK_PUBLICATION')).status).toBe(201);
+        await recorded(); // New event ID must still not settle after unblocking.
+        expect(
+          await prisma.payment.findUniqueOrThrow({ where: { id: pending.id } }),
+        ).toMatchObject({ status: 'PENDING' });
+        expect(
+          await prisma.paymentEvent.count({
+            where: {
+              paymentId: pending.id,
+              processed: true,
+              errorMessage: 'CAMPAIGN_BLOCK_MANUAL_REVIEW',
+            },
+          }),
+        ).toBe(2);
+        expect(
+          await prisma.ledgerEntry.count({ where: { paymentId: pending.id } }),
+        ).toBe(0);
+        expect(
+          await prisma.ticket.count({
+            where: { purchaseId: held.id, status: 'SOLD' },
+          }),
+        ).toBe(0);
+        await expect(
+          buyer.request(`/payments/${pending.id}`),
+        ).resolves.toMatchObject({ pixCopyPaste: null });
+        await expect(reserve()).resolves.toHaveProperty('id');
+        expect(get).toHaveBeenCalledTimes(2);
+      } finally {
+        validate.mockRestore();
+        parse.mockRestore();
+        get.mockRestore();
+      }
     });
   },
 );
