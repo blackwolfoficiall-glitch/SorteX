@@ -570,7 +570,7 @@ export class AdminService {
           );
         throw error;
       }
-      if (blocksPublication)
+      if (dto.action === 'BLOCK_PUBLICATION')
         await this.holdBlockedCampaignOperations(tx, updated.id, admin.id);
       await this.audit(
         tx,
@@ -582,27 +582,32 @@ export class AdminService {
         updated,
         dto.reason,
       );
-      await tx.notification.create({
-        data: {
-          userId: current.organizerId,
-          type: 'CAMPAIGN_ADMIN_ACTION',
-          title: 'Atualização da campanha',
-          message:
-            dto.action === 'BLOCK_PUBLICATION'
-              ? 'Esta campanha não está visível ao público.'
-              : dto.action === 'UNBLOCK_PUBLICATION'
-                ? 'O bloqueio de publicação foi removido.'
-                : `A campanha ${current.title} recebeu a ação ${dto.action}.`,
+      const repeatedPublicationState =
+        (dto.action === 'BLOCK_PUBLICATION' && current.publicationBlocked) ||
+        (unblocksPublication && !current.publicationBlocked);
+      if (!repeatedPublicationState) {
+        await tx.notification.create({
           data: {
-            campaignId: id,
-            ...(['BLOCK_PUBLICATION', 'UNBLOCK_PUBLICATION'].includes(
-              dto.action,
-            )
-              ? {}
-              : { reason: dto.reason }),
+            userId: current.organizerId,
+            type: 'CAMPAIGN_ADMIN_ACTION',
+            title: 'Atualização da campanha',
+            message:
+              dto.action === 'BLOCK_PUBLICATION'
+                ? 'Esta campanha não está visível ao público.'
+                : dto.action === 'UNBLOCK_PUBLICATION'
+                  ? 'O bloqueio de publicação foi removido.'
+                  : `A campanha ${current.title} recebeu a ação ${dto.action}.`,
+            data: {
+              campaignId: id,
+              ...(['BLOCK_PUBLICATION', 'UNBLOCK_PUBLICATION'].includes(
+                dto.action,
+              )
+                ? {}
+                : { reason: dto.reason }),
+            },
           },
-        },
-      });
+        });
+      }
       return this.serialize(updated);
     });
   }
@@ -644,6 +649,40 @@ export class AdminService {
         `;
       }
       await releaseUnusedCouponCapacity(tx, ids);
+    }
+    // Mini reservations are local and do not have payment-provider attempts.
+    // Close only open orders, preserving paid orders, history and amounts.
+    const miniOrders = await tx.miniCampaignOrder.findMany({
+      where: { miniCampaign: { mainCampaignId: campaignId }, status: open },
+      select: { id: true, miniCampaignId: true },
+    });
+    if (miniOrders.length) {
+      const miniIds = miniOrders.map(({ id }) => id);
+      const closed = await tx.miniCampaignOrder.updateMany({
+        where: { id: { in: miniIds }, status: open },
+        data: { status: 'CANCELLED', cancelledAt: new Date() },
+      });
+      if (closed.count !== miniIds.length)
+        throw new ConflictException(
+          'As reservas mudaram. Tente bloquear novamente.',
+        );
+      const groupedOrders = new Map<string, string[]>();
+      for (const { id, miniCampaignId } of miniOrders) {
+        const group = groupedOrders.get(miniCampaignId);
+        if (group) group.push(id);
+        else groupedOrders.set(miniCampaignId, [id]);
+      }
+      for (const [miniCampaignId, orderIds] of groupedOrders) {
+        const released = await tx.miniCampaignTicket.deleteMany({
+          where: { miniCampaignId, orderId: { in: orderIds } },
+        });
+        if (released.count) {
+          await tx.$executeRaw`
+            UPDATE "MiniCampaign" SET "soldTickets" = GREATEST(0, "soldTickets" - ${released.count})
+            WHERE id = ${miniCampaignId}
+          `;
+        }
+      }
     }
     const payments = await tx.payment.findMany({
       where: { campaignId, purchase: { status: { in: [...open.in, 'PAID'] } } },

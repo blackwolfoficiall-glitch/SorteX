@@ -571,8 +571,55 @@ isolated(
         });
       const pending = await createPayment(held.id, 'PENDING');
       const approved = await createPayment(previous.id, 'APPROVED');
-      const moderate = (action: 'BLOCK_PUBLICATION' | 'UNBLOCK_PUBLICATION') =>
-        fetch(`${base}/admin/campaigns/${row.id}/action`, {
+      const legacy = await makeDraft('without-reference');
+      await prisma.campaign.update({
+        where: { id: legacy.id },
+        data: { status: 'PUBLISHED', publicationBlocked: true },
+      });
+      const makeMini = async (mainCampaignId: string) =>
+        prisma.miniCampaign.create({
+          data: {
+            organizerId: ownerId,
+            mainCampaignId,
+            name: 'Mini campanha sintética',
+            slug: randomUUID(),
+            prizeType: 'BONUS',
+            prizeDescription: 'Prêmio fictício',
+            maxTickets: 50,
+            ticketPrice: 1,
+            rules: 'Regras sintéticas',
+            soldTickets: 2,
+            status: 'PUBLISHED',
+          },
+        });
+      const mini = await makeMini(row.id);
+      const legacyMini = await makeMini(legacy.id);
+      const miniOrder = async (
+        miniCampaignId: string,
+        status: 'RESERVED' | 'AWAITING_PAYMENT' | 'PAID',
+        number: number,
+      ) =>
+        prisma.miniCampaignOrder.create({
+          data: {
+            miniCampaignId,
+            buyerId: buyerUser.id,
+            code: randomUUID(),
+            status,
+            quantity: 1,
+            unitPrice: 1,
+            total: 1,
+            tickets: { create: { miniCampaignId, number } },
+          },
+        });
+      const miniOpen = await miniOrder(mini.id, 'AWAITING_PAYMENT', 1);
+      const miniPaid = await miniOrder(mini.id, 'PAID', 2);
+      const legacyOpen = await miniOrder(legacyMini.id, 'RESERVED', 1);
+      await miniOrder(legacyMini.id, 'PAID', 2);
+      const moderate = (
+        action: 'BLOCK_PUBLICATION' | 'UNBLOCK_PUBLICATION',
+        campaignId = row.id,
+      ) =>
+        fetch(`${base}/admin/campaigns/${campaignId}/action`, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${adminToken}`,
@@ -581,6 +628,59 @@ isolated(
           body: JSON.stringify({ action, reason: 'Motivo interno sintético' }),
         });
       expect((await moderate('BLOCK_PUBLICATION')).status).toBe(201);
+      expect(
+        await prisma.miniCampaignOrder.findUniqueOrThrow({
+          where: { id: miniOpen.id },
+          include: { tickets: true },
+        }),
+      ).toMatchObject({ status: 'CANCELLED', tickets: [] });
+      expect(
+        await prisma.miniCampaignOrder.findUniqueOrThrow({
+          where: { id: miniPaid.id },
+          include: { tickets: true },
+        }),
+      ).toMatchObject({ status: 'PAID', tickets: [{ number: 2 }] });
+      expect(
+        await prisma.miniCampaign.findUniqueOrThrow({ where: { id: mini.id } }),
+      ).toMatchObject({ soldTickets: 1 });
+      expect(
+        await prisma.miniCampaignOrder.findUniqueOrThrow({
+          where: { id: legacyOpen.id },
+        }),
+      ).toMatchObject({ status: 'RESERVED' });
+      const notices = await prisma.notification.count({
+        where: { userId: ownerId, type: 'CAMPAIGN_ADMIN_ACTION' },
+      });
+      expect((await moderate('BLOCK_PUBLICATION', legacy.id)).status).toBe(201);
+      expect((await moderate('BLOCK_PUBLICATION', legacy.id)).status).toBe(201);
+      expect(
+        await prisma.miniCampaignOrder.findUniqueOrThrow({
+          where: { id: legacyOpen.id },
+          include: { tickets: true },
+        }),
+      ).toMatchObject({ status: 'CANCELLED', tickets: [] });
+      expect(
+        await prisma.miniCampaign.findUniqueOrThrow({
+          where: { id: legacyMini.id },
+        }),
+      ).toMatchObject({ soldTickets: 1 });
+      expect(
+        await prisma.campaign.findUniqueOrThrow({ where: { id: legacy.id } }),
+      ).toMatchObject({ publicationBlocked: true, editRevision: 0 });
+      expect(
+        await prisma.notification.count({
+          where: { userId: ownerId, type: 'CAMPAIGN_ADMIN_ACTION' },
+        }),
+      ).toBe(notices);
+      expect(
+        await prisma.auditLog.count({
+          where: {
+            entityType: 'Campaign',
+            entityId: legacy.id,
+            action: 'CAMPAIGN_BLOCK_PUBLICATION',
+          },
+        }),
+      ).toBe(2);
       expect(
         await prisma.purchase.findUniqueOrThrow({ where: { id: plain.id } }),
       ).toMatchObject({ status: 'CANCELLED' });
