@@ -108,12 +108,13 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
   const calendarLimits = calendar && today ? dashboardCalendarLimits(calendar, inputs, today) : null;
   const period = today ? selectedDashboardRange(selected, custom, today) : null;
   const start = period?.start, end = period?.end;
-  const key = !unsupported && generatedAt && start && end ? `${generatedAt}:${start}:${end}:${periodRetry}` : null;
+  const groupBy = selected === "year" ? "month" : "day";
+  const key = !unsupported && generatedAt && start && end ? `${generatedAt}:${start}:${end}:${groupBy}:${periodRetry}` : null;
 
   useEffect(() => {
     if (!key || !start || !end || !generatedAt) return;
     let active = true;
-    void loadDashboardPeriod(client, { organizerId, revision }, { start, end }).then((result) => {
+    void loadDashboardPeriod(client, { organizerId, revision }, { start, end }, groupBy).then((result) => {
       if (!active || result.kind === "stale") return;
       if (result.kind === "unsupported") setUnsupportedAt(generatedAt);
       else setPeriodState({ key, result });
@@ -121,7 +122,7 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
       if (active) setPeriodState({ key, result: { kind: "error" } });
     });
     return () => { active = false; };
-  }, [key, start, end, generatedAt, organizerId, revision]);
+  }, [key, start, end, generatedAt, organizerId, revision, groupBy]);
 
   const current = key && periodState?.key === key ? periodState.result : undefined;
   const verified = current?.kind === "ok" ? current.data : null;
@@ -129,8 +130,10 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
   // when the account has no campaigns. With no campaigns there are no orders.
   const noCampaigns = dashboard !== null && dashboard.campaigns.length === 0;
   const { summary, buckets, hasChart } = dashboardSalesPresentation(period, verified, noCampaigns);
-  const dateRange = period ? period.start === period.end ? dateLabel(period.start)
-    : `${dateLabel(period.start)} a ${dateLabel(period.end)}` : null;
+  const shownStart = verified?.effectiveInterval?.startAt.slice(0, 10) ?? period?.start;
+  const shownEnd = verified?.effectiveInterval?.endAt.slice(0, 10) ?? period?.end;
+  const dateRange = shownStart && shownEnd ? shownStart === shownEnd ? dateLabel(shownStart)
+    : `${dateLabel(shownStart)} a ${dateLabel(shownEnd)}` : null;
   const chartMessage = !period ? "Escolha as datas do período." :
     summary?.paidOrders === 0 ? "Sem vendas no período" :
     current?.kind === "error" ? "Não foi possível carregar as vendas deste período." :
@@ -218,7 +221,7 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
                 <OrganizerIcon name="ticket" color={t.white} size={19} />
                 <Text style={styles.ticketCaption}>Total bruto confirmado · {filters.find(([filter]) => filter === selected)?.[1]}</Text>
               </View>
-              {dateRange && <Text style={styles.ticketMuted}>{dateRange} · Horário de Brasília</Text>}
+              {dateRange && <Text style={styles.ticketMuted}>Intervalo: {dateRange} · Horário de Brasília</Text>}
               <Text accessibilityRole="header" style={styles.ticketValue}>{summary ? money(summary.grossRevenue) : "Não disponível"}</Text>
               {hasChart ? <RevenueChart values={buckets.map(({ revenue }) => revenue)} /> :
                 <View style={styles.chartEmpty}>

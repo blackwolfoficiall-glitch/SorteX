@@ -1,4 +1,7 @@
-import { validateDashboardPeriod } from './dashboard-period';
+import {
+  dashboardInstantIso,
+  validateDashboardPeriod,
+} from './dashboard-period';
 
 describe('Organizer dashboard civil periods', () => {
   const now = new Date('2026-11-27T02:59:59.999Z');
@@ -41,5 +44,51 @@ describe('Organizer dashboard civil periods', () => {
       validateDashboardPeriod({ start: '2024-02-29', end: '2024-02-29' }, now)
         .start,
     ).toBe('2024-02-29');
+  });
+  it('uses the requested IANA day to validate today and reports invalid identifiers', () => {
+    expect(
+      validateDashboardPeriod(
+        {
+          start: '2026-11-27',
+          end: '2026-11-27',
+          timezone: 'Europe/Lisbon',
+        },
+        now,
+      ).timeZone,
+    ).toBe('Europe/Lisbon');
+    for (const timezone of [
+      'Europe/Not_Real',
+      '',
+      '+03:00',
+      'America/Sao_Paulo UTC',
+    ])
+      expect(() =>
+        validateDashboardPeriod(
+          {
+            start: '2026-11-26',
+            end: '2026-11-26',
+            timezone,
+          },
+          now,
+        ),
+      ).toThrow(/Fuso horário inválido/);
+  });
+
+  it('serializes the actual seasonal or zero offset with milliseconds', () => {
+    expect(
+      dashboardInstantIso(
+        new Date('2026-11-27T02:59:59.999Z'),
+        'America/Sao_Paulo',
+      ),
+    ).toBe('2026-11-26T23:59:59.999-03:00');
+    expect(
+      dashboardInstantIso(
+        new Date('2018-01-15T02:00:00.000Z'),
+        'America/Sao_Paulo',
+      ),
+    ).toBe('2018-01-15T00:00:00.000-02:00');
+    expect(
+      dashboardInstantIso(new Date('2026-11-27T02:59:59.999Z'), 'UTC'),
+    ).toBe('2026-11-27T02:59:59.999+00:00');
   });
 });

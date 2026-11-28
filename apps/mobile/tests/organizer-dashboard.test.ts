@@ -227,7 +227,7 @@ test("404 marks the requested period unsupported and session switches drop stale
     snapshot: () => ({ status: "signedIn", user: organizer }) as AuthState,
     activeSessionRevision: () => revision,
     request: async (path: string): Promise<never> => {
-      assert.equal(path, "/dashboard/period?start=2026-11-20&end=2026-11-26");
+      assert.equal(path, "/dashboard/period?start=2026-11-20&end=2026-11-26&timezone=America%2FSao_Paulo&groupBy=day");
       if (replaceSessionOnRequest) revision++;
       throw new ApiError("Request failed", failureStatus);
     },
@@ -441,4 +441,64 @@ test("ticket lettering, status controls and back arrow keep WCAG AA token contra
   for (const bg of ["14102A", "231B40"]) assert.ok(ratio("796A94", bg) >= 3.0);
   // Worst-case light background under #14102AE8 plus pressed background.
   for (const bg of ["29263D", "332450"]) assert.ok(ratio("FFFFFF", bg) >= 4.5);
+});
+
+test("validated São Paulo metadata and dense local month labels drive the chart", () => {
+  const range = { start: "2026-10-30", end: "2026-12-01" };
+  const server = {
+    version: 2, period: { ...range, timeZone: "America/Sao_Paulo", groupBy: "month",
+      startAt: "2026-10-30T00:00:00.000-03:00", endAt: "2026-12-01T23:59:59.999-03:00" },
+    summary: { grossRevenue: 20.11, soldTickets: 2, participants: 1, averageTicket: 10.06, paidOrders: 2 },
+    revenueHistory: [
+      { date: "2026-10-01", revenue: 10 },
+      { date: "2026-11-01", revenue: 10.11 },
+      { date: "2026-12-01", revenue: 0 },
+    ],
+  };
+  const parsed = parsePeriodDashboard(server, range, "month");
+  assert.deepEqual(parsed.effectiveInterval, { startAt: server.period.startAt, endAt: server.period.endAt });
+  assert.deepEqual(dashboardSalesPresentation(range, parsed, false).buckets, [
+    { first: "2026-10-30", last: "2026-10-31", revenue: 10 },
+    { first: "2026-11-01", last: "2026-11-30", revenue: 10.11 },
+    { first: "2026-12-01", last: "2026-12-01", revenue: 0 },
+  ]);
+  for (const invalid of [
+    { ...server, period: { ...server.period, groupBy: "day" } },
+    { ...server, period: { ...server.period, startAt: "2026-10-30T00:00:00.000+00:00" } },
+    { ...server, period: { ...server.period, endAt: undefined } },
+    { ...server, revenueHistory: server.revenueHistory.slice(0, 2) },
+    { ...server, summary: { ...server.summary, grossRevenue: 999 } },
+  ]) assert.throws(() => parsePeriodDashboard(invalid, range, "month"), /indicadores válidos/);
+});
+
+test("the app requests an explicit zone and only falls back to a server-confirmed São Paulo contract", async () => {
+  const calls: string[] = [];
+  let mode: "legacy" | "missing" | "mismatched" = "legacy";
+  const client = {
+    snapshot: () => ({ status: "signedIn", user: organizer }) as AuthState,
+    activeSessionRevision: () => 1,
+    request: async <T>(path: string): Promise<T> => {
+      calls.push(path);
+      if (mode === "legacy" && path.includes("timezone="))
+        throw new ApiError("property timezone should not exist", 400);
+      if (mode === "missing") return { ...v1, period } as T;
+      if (mode === "mismatched") return { ...v1, period: { ...period, timeZone: "UTC" } } as T;
+      return v1 as T;
+    },
+  };
+  const session = { organizerId: organizer.id, revision: 1 };
+  const good = await loadDashboardPeriod(client, session, period, "month");
+  assert.equal(good.kind, "ok");
+  assert.deepEqual(calls, [
+    "/dashboard/period?start=2026-11-20&end=2026-11-26&timezone=America%2FSao_Paulo&groupBy=month",
+    "/dashboard/period?start=2026-11-20&end=2026-11-26",
+  ]);
+  if (good.kind === "ok")
+    assert.deepEqual(dashboardSalesPresentation(period, good.data, false).buckets, [
+      { first: "2026-11-20", last: "2026-11-26", revenue: 17.42 },
+    ]);
+  mode = "missing";
+  assert.deepEqual(await loadDashboardPeriod(client, session, period), { kind: "unsupported" });
+  mode = "mismatched";
+  await assert.rejects(loadDashboardPeriod(client, session, period), /indicadores válidos/);
 });
