@@ -1,5 +1,6 @@
 "use client";
 
+import { AuthApiError } from "@/lib/auth/client";
 import { campaignPublicationNotice, publicationError } from "@/lib/campaigns/publication";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -43,6 +44,7 @@ import {
   drawCampaignMilestone,
   evaluateCampaignMilestones,
   getCampaign,
+  getCampaignModalities,
   publishCampaign,
   updateCampaign,
   updateCampaignImage,
@@ -56,6 +58,7 @@ import type {
   CampaignMilestone,
   CampaignMilestoneInput,
   CampaignPromotionInput,
+  CampaignPromotionModality,
   DrawBasis,
   RewardSection,
   RouletteConfigInput,
@@ -210,12 +213,27 @@ export default function CampaignWizard({
       .catch(() => undefined);
   }, []);
 
+  const [modalities, setModalities] = useState<CampaignPromotionModality[]>();
+  const editBaseline = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    let active = true;
+    getCampaignModalities()
+      .then(({ modalities }) => { if (active) setModalities(modalities); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  function replaceForm(data: Campaign) {
+    editBaseline.current = data.editRevision;
+    setForm(fromCampaign(data));
+  }
+
   useEffect(() => {
     if (!campaignId) return;
     getCampaign(campaignId)
       .then((data) => {
         setCampaign(data);
-        setForm(fromCampaign(data));
+        replaceForm(data);
       })
       .catch((cause) =>
         setError(
@@ -291,6 +309,10 @@ export default function CampaignWizard({
     setError("");
     try {
       validateMediaSelection(files);
+      if (id && (typeof editBaseline.current !== "number" || !Number.isSafeInteger(editBaseline.current)))
+        throw new Error("Não foi possível confirmar a versão da campanha. Reabra o editor antes de salvar.");
+      if (!isPublished && modalities === undefined && (form.promotionModality || form.authorizationNumber))
+        throw new Error("Não foi possível confirmar a modalidade. Reabra o editor antes de salvar.");
       if (
         form.titleColorMode === "CUSTOM" &&
         !validHexColor(form.customTitleColor)
@@ -298,6 +320,8 @@ export default function CampaignWizard({
         throw new Error("Informe uma cor hexadecimal válida para o título.");
       const payload = clean({
         ...form,
+        promotionModality: modalities !== undefined && !isPublished ? form.promotionModality : undefined,
+        authorizationNumber: modalities !== undefined && !isPublished ? form.authorizationNumber : undefined,
         titleSegments:
           form.titleCompositionMode === "SEGMENTS"
             ? (form.titleSegments || [])
@@ -333,7 +357,7 @@ export default function CampaignWizard({
           .map((item) => ({ ...item, isPopular: false })),
       });
       let saved = id
-        ? await updateCampaign(id, payload)
+        ? await updateCampaign(id, { ...payload, expectedEditRevision: editBaseline.current })
         : await createCampaign(payload);
       if (!id) {
         setId(saved.id);
@@ -355,14 +379,16 @@ export default function CampaignWizard({
       setFiles({ prizeImages: [] });
       setCampaign(saved);
       priceReductionConfirmed.current = false;
-      setForm(fromCampaign(saved));
+      replaceForm(saved);
       if (goNext) setStep((current) => Math.min(steps.length, current + 1));
       return saved;
     } catch (cause) {
       setError(
-        cause instanceof Error
-          ? cause.message
-          : "Não foi possível salvar o rascunho.",
+        cause instanceof AuthApiError && cause.status === 412
+          ? "A campanha foi alterada em outro lugar. O formulário não foi substituído. Copie as suas alterações antes de reabrir a campanha."
+          : cause instanceof Error
+            ? cause.message
+            : "Não foi possível salvar o rascunho.",
       );
       return null;
     } finally {
@@ -381,8 +407,9 @@ export default function CampaignWizard({
       if (action?.draw) await drawCampaignMilestone(id, action.milestoneId);
       else await evaluateCampaignMilestones(id);
       const refreshed = await getCampaign(id);
+      // Refresh goal evidence without discarding typed fields or silently
+      // replacing the baseline on which the editor opened.
       setCampaign(refreshed);
-      setForm(fromCampaign(refreshed));
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -411,13 +438,13 @@ export default function CampaignWizard({
   async function removeGalleryImage(imageId: string) {
     if (!id || saving) return;
     setSaving(true);setError("");
-    try { const saved=await deleteCampaignImage(id,imageId);setCampaign(saved);setForm(fromCampaign(saved)); }
+    try { const saved=await deleteCampaignImage(id,imageId);setCampaign(saved); }
     catch(cause){setError(cause instanceof Error?cause.message:"Não foi possível remover a imagem.")}
     finally{setSaving(false)}
   }
 
-  async function updateGalleryCaption(imageId:string,caption:string){if(!id||saving)return;setSaving(true);setError("");try{const saved=await updateCampaignImage(id,imageId,{caption});setCampaign(saved);setForm(fromCampaign(saved))}catch(cause){setError(cause instanceof Error?cause.message:"Não foi possível atualizar a legenda.")}finally{setSaving(false)}}
-  async function moveGalleryImage(index:number,direction:-1|1){if(!id||!campaign||saving)return;const target=index+direction;if(target<0||target>=campaign.galleryImages.length)return;setSaving(true);setError("");try{await updateCampaignImage(id,campaign.galleryImages[index].id,{sortOrder:target});const saved=await updateCampaignImage(id,campaign.galleryImages[target].id,{sortOrder:index});setCampaign(saved);setForm(fromCampaign(saved))}catch(cause){setError(cause instanceof Error?cause.message:"Não foi possível reordenar as imagens.")}finally{setSaving(false)}}
+  async function updateGalleryCaption(imageId:string,caption:string){if(!id||saving)return;setSaving(true);setError("");try{const saved=await updateCampaignImage(id,imageId,{caption});setCampaign(saved)}catch(cause){setError(cause instanceof Error?cause.message:"Não foi possível atualizar a legenda.")}finally{setSaving(false)}}
+  async function moveGalleryImage(index:number,direction:-1|1){if(!id||!campaign||saving)return;const target=index+direction;if(target<0||target>=campaign.galleryImages.length)return;setSaving(true);setError("");try{await updateCampaignImage(id,campaign.galleryImages[index].id,{sortOrder:target});const saved=await updateCampaignImage(id,campaign.galleryImages[target].id,{sortOrder:index});setCampaign(saved)}catch(cause){setError(cause instanceof Error?cause.message:"Não foi possível reordenar as imagens.")}finally{setSaving(false)}}
 
   function validateCurrentStep() {
     if (step === 1) {
@@ -698,6 +725,37 @@ export default function CampaignWizard({
                 onChange={(e) => set("regulation", e.target.value)}
               />
             </Field>
+
+            {modalities !== undefined && !isPublished && (
+              <div className="grid gap-4 md:grid-cols-2">
+                {modalities.length > 0 && (
+                  <Field label="Modalidade da promoção">
+                    <select
+                      aria-label="Modalidade da promoção"
+                      className={`${inputClass} w-full border border-slate-300`}
+                      value={form.promotionModality ?? ""}
+                      onChange={(event) => set("promotionModality", event.target.value || null)}
+                    >
+                      <option value="">Selecione uma modalidade</option>
+                      {modalities.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
+                    </select>
+                  </Field>
+                )}
+                <Field label={modalities.find(({ key }) => key === form.promotionModality)?.authorizationRequired
+                  ? "Número de autorização/certificado (obrigatório para publicar)"
+                  : "Número de autorização/certificado da promoção"}>
+                  <Input
+                    aria-label="Número de autorização/certificado da promoção"
+                    className={inputClass}
+                    value={form.authorizationNumber ?? ""}
+                    placeholder="Ex.: 1234/2026"
+                    maxLength={80}
+                    onChange={(event) => set("authorizationNumber", event.target.value || null)}
+                  />
+                  <p className="mt-2 text-sm text-slate-600">Número informado pelo organizador. A SorteX não o verifica.</p>
+                </Field>
+              </div>
+            )}
             <div className="grid gap-4 md:grid-cols-2">
               <Field label="Nome do prêmio principal">
                 <Input
@@ -3720,6 +3778,8 @@ function fromCampaign(campaign: Campaign): CampaignDraft {
     shortDescription: campaign.shortDescription || "",
     description: campaign.description || "",
     regulation: campaign.regulation || "",
+    promotionModality: campaign.promotionModality,
+    authorizationNumber: campaign.authorizationNumber,
     mainPrizeName: campaign.mainPrizeName || "",
     mainPrizeDescription: campaign.mainPrizeDescription || "",
     mainPrizeQuantity: campaign.mainPrizeQuantity || 1,

@@ -653,7 +653,10 @@ function CampaignDetail({ route, navigation }: any) {
     organizer = auth.user?.role === "ORGANIZER";
   const item = route.params.item as Campaign;
   const focused = useIsFocused();
-  const state = useData<Campaign & OrganizerCampaignState & { publishedAt?: string | null }>(
+  const state = useData<Campaign & OrganizerCampaignState & {
+    publishedAt?: string | null;
+    authorizationNumber?: string | null;
+  }>(
     !focused ? null : organizer
       ? `/campaigns/${encodeURIComponent(item.id)}`
       : `/public/campaigns/${encodeURIComponent(item.slug)}`,
@@ -699,6 +702,13 @@ function CampaignDetail({ route, navigation }: any) {
         </View>
         <Text style={s.label}>Regulamento</Text>
         <Text style={s.text}>{state.data?.regulation || "Não informado."}</Text>
+        {typeof publicDetail?.authorizationNumber === "string" && !!publicDetail.authorizationNumber.trim() && (
+          <View style={s.card}>
+            <Text style={s.label}>Número de autorização</Text>
+            <Text style={s.text}>{publicDetail.authorizationNumber}</Text>
+            <Text style={s.muted}>Número informado pelo organizador</Text>
+          </View>
+        )}
         {organizer && isEditableOrganizerCampaign(state.data?.status) && (
           <Button secondary title={state.data?.status === "DRAFT" ? "Editar rascunho" : "Editar campanha"}
             onPress={() => navigation.navigate("OrganizerDraft", { campaignId: item.id })} />

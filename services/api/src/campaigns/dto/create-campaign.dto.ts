@@ -19,6 +19,7 @@ import {
   IsString,
   Matches,
   Max,
+  MaxLength,
   Min,
   MinLength,
   ValidateNested,
@@ -98,6 +99,11 @@ export class CreateCampaignDto {
   @IsOptional() @IsString() shortDescription?: string;
   @IsOptional() @IsString() description?: string;
   @IsOptional() @IsString() regulation?: string;
+  @IsOptional() @IsString() @Matches(/^[a-z0-9][a-z0-9_-]{0,47}$/u)
+  promotionModality?: string | null;
+  @IsOptional() @IsString() @MaxLength(80)
+  @Matches(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u, { message: 'Informe o número de autorização em uma única linha.' })
+  authorizationNumber?: string | null;
   @IsOptional() @IsEnum(CampaignCategory) category?: CampaignCategory;
   @IsOptional() @IsString() mainPrizeName?: string;
   @IsOptional() @IsString() mainPrizeDescription?: string;

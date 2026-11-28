@@ -7,6 +7,8 @@ export type OrganizerDraftFields = {
   description: string;
   shortDescription?: string;
   regulation: string;
+  promotionModality?: string;
+  authorizationNumber?: string;
   mainPrizeName: string;
   mainPrizeDescription: string;
   estimatedPrizeValue: string;
@@ -38,6 +40,10 @@ export type OrganizerDraftRecord = {
   description?: string | null;
   shortDescription?: string | null;
   regulation?: string | null;
+  promotionModality?: string | null;
+  authorizationNumber?: string | null;
+  authorizationRequired?: boolean;
+  editRevision?: number;
   mainPrizeName?: string | null;
   mainPrizeDescription?: string | null;
   estimatedPrizeValue?: number | string | null;
@@ -102,17 +108,38 @@ export function draftReviewQuantities(fields: Pick<OrganizerDraftFields, "totalN
   };
 }
 
-/** Adds plain text to the existing regulation; it never certifies a campaign. */
-export function includeDraftAuthorizationReference(regulation: string, input: string) {
-  const reference = input.trim();
-  if (!reference || reference.length > 80 || /[\r\n\x00-\x1F]/.test(reference))
-    throw new Error("Digite a referência como consta no documento, em uma única linha.");
-  const label = "Número de autorização/certificado da promoção:";
-  const lines = regulation.trimEnd().split(/\r?\n/);
-  if (lines.some((line) => line.startsWith(label))) {
-    throw new Error("Já há uma referência no texto. Edite a linha existente no regulamento.");
+export type OrganizerPromotionModality = {
+  key: string;
+  label: string;
+  authorizationRequired: boolean;
+};
+
+export async function listOrganizerPromotionModalities(api: OrganizerApi): Promise<OrganizerPromotionModality[]> {
+  const data = await api.request<{ modalities?: unknown }>("/campaigns/modalities");
+  if (!Array.isArray(data.modalities) || !data.modalities.every((item) =>
+    item && typeof item.key === "string" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(item.key) &&
+    typeof item.label === "string" && item.label.length > 0 &&
+    typeof item.authorizationRequired === "boolean")) {
+    throw new Error("Não foi possível confirmar as modalidades da campanha.");
   }
-  return [regulation.trimEnd(), `${label} ${reference}`].filter(Boolean).join("\n\n");
+  return data.modalities;
+}
+
+export function canGuardCampaignEdit(record: OrganizerDraftRecord) {
+  return typeof record.editRevision === "number" && Number.isSafeInteger(record.editRevision) &&
+    record.editRevision >= 0 && record.editRevision <= 2147483646;
+}
+
+function requireCampaignEditRevision(record: OrganizerDraftRecord) {
+  if (!canGuardCampaignEdit(record)) {
+    throw new Error("Não foi possível confirmar a versão do rascunho para salvar. Atualize o editor ou use o painel web.");
+  }
+  return record.editRevision!;
+}
+
+export function confirmedCampaignEdit(before: OrganizerDraftRecord | undefined, after: OrganizerDraftRecord) {
+  return !before || (canGuardCampaignEdit(before) &&
+    after.editRevision === before.editRevision! + 1);
 }
 
 const amountInput = (value?: number | string | null) =>
@@ -140,6 +167,8 @@ export function draftFields(record: OrganizerDraftRecord): OrganizerDraftFields 
     description: record.description ?? "",
     ...(record.shortDescription == null ? {} : { shortDescription: record.shortDescription }),
     regulation: record.regulation ?? "",
+    ...(record.promotionModality == null ? {} : { promotionModality: record.promotionModality }),
+    ...(record.authorizationNumber == null ? {} : { authorizationNumber: record.authorizationNumber }),
     mainPrizeName: record.mainPrizeName ?? "",
     mainPrizeDescription: record.mainPrizeDescription ?? "",
     estimatedPrizeValue: amountInput(record.estimatedPrizeValue),
@@ -263,7 +292,17 @@ export function draftPayload(fields: OrganizerDraftFields, current?: OrganizerDr
   if (changed("drawRuleTemplateId") && rule && !mayChooseOrganizerDrawTemplate(current))
     throw new Error("A regra existente é protegida neste editor. Consulte o painel web.");
 
+  const modality = fields.promotionModality?.trim();
+  const authorizationNumber = fields.authorizationNumber?.trim();
+  if (modality && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(modality))
+    throw new Error("Selecione uma modalidade disponível.");
+  if (authorizationNumber && (authorizationNumber.length > 80 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(authorizationNumber)))
+    throw new Error("Digite o número de autorização em uma única linha.");
   return {
+    ...((modality || previous?.promotionModality) && changed("promotionModality")
+      ? { promotionModality: modality || null } : {}),
+    ...((authorizationNumber || previous?.authorizationNumber) && changed("authorizationNumber")
+      ? { authorizationNumber: authorizationNumber || null } : {}),
     ...(changed("title") ? { title: copy.title } : {}),
     ...(changed("description") ? { description: copy.description } : {}),
     ...(fields.shortDescription !== undefined && changed("shortDescription") ? { shortDescription: fields.shortDescription.trim() } : {}),
@@ -294,7 +333,7 @@ export function saveOrganizerDraft(
   const payload = draftPayload(fields, draft);
   if (draft && Object.keys(payload).length === 0) return Promise.resolve(draft);
   return draft
-    ? api.request<OrganizerDraftRecord>(`/campaigns/${encodeURIComponent(draft.id)}`, "PATCH", payload)
+    ? api.request<OrganizerDraftRecord>(`/campaigns/${encodeURIComponent(draft.id)}`, "PATCH", { ...payload, expectedEditRevision: requireCampaignEditRevision(draft) })
     : api.request<OrganizerDraftRecord>("/campaigns", "POST", payload);
 }
 
@@ -319,6 +358,6 @@ export function saveOrganizerCampaign(
   };
   if (Object.keys(changes).length === 0) return Promise.resolve(campaign);
   return api.request<OrganizerDraftRecord>(
-    `/campaigns/${encodeURIComponent(campaign.id)}`, "PATCH", changes,
+    `/campaigns/${encodeURIComponent(campaign.id)}`, "PATCH", { ...changes, expectedEditRevision: requireCampaignEditRevision(campaign) },
   );
 }

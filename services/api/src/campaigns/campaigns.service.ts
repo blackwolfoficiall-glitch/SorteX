@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  PreconditionFailedException,
 } from '@nestjs/common';
 import {
   CampaignStatus,
@@ -25,6 +26,12 @@ import {
   campaignSalesWindow,
 } from './campaign-sales-window';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
+import {
+  authorizationForPublication,
+  campaignModalityCatalog,
+  campaignModalityRequirement,
+} from './campaign-modality';
+import type { UpdateCampaignDto } from './dto/update-campaign.dto';
 import { CreateDrawRuleTemplateDto } from './dto/create-draw-rule-template.dto';
 import type { CampaignMediaTarget } from './dto/upload-campaign-media.dto';
 
@@ -339,9 +346,15 @@ export class CampaignsService {
     };
   }
 
-  async update(id: string, user: AuthenticatedUser, data: CreateCampaignDto) {
+  async update(id: string, user: AuthenticatedUser, data: UpdateCampaignDto) {
+    const { expectedEditRevision } = data;
     data = this.normalizePopularQuantity(data);
     const current = await this.findOwned(id, user.id);
+    const staleEdit = () => new PreconditionFailedException(
+      'A campanha foi alterada em outro lugar. Suas alterações não foram salvas.',
+    );
+    if (expectedEditRevision !== undefined && current.editRevision !== expectedEditRevision)
+      throw staleEdit();
     this.ensureCampaignEditable(current.status);
     this.ensureCriticalFieldsEditable(current, data);
     await this.validateRuleSelection(user.id, data);
@@ -354,7 +367,21 @@ export class CampaignsService {
         current.status === CampaignStatus.DRAFT &&
         data.totalNumbers !== undefined &&
         data.totalNumbers !== current.totalNumbers;
-      if (
+      if (expectedEditRevision !== undefined) {
+        // Claim the revision before any related rows are modified. Rolling back
+        // the transaction also rolls back this claim on an invalid edit.
+        const claim = await transaction.campaign.updateMany({
+          where: {
+            id,
+            organizerId: user.id,
+            status: current.status,
+            updatedAt: current.updatedAt,
+            editRevision: expectedEditRevision,
+          },
+          data: { editRevision: { increment: 1 } },
+        });
+        if (!claim.count) throw staleEdit();
+      } else if (
         (data.instantPrizes && current.status === CampaignStatus.DRAFT) ||
         changingDraftRange
       ) {
@@ -373,24 +400,24 @@ export class CampaignsService {
           throw new ConflictException(
             'O rascunho mudou. Atualize as cotas premiadas antes de continuar.',
           );
-        if (changingDraftRange && !data.instantPrizes) {
-          const total = data.totalNumbers!;
-          const width = String(Math.max(0, total - 1)).length;
-          const prizes = await transaction.campaignInstantPrize.findMany({
-            where: { campaignId: id },
-            select: { exactNumber: true },
-          });
-          if (
-            prizes.some(
-              ({ exactNumber }) =>
-                exactNumber !== null &&
-                (exactNumber.length !== width || Number(exactNumber) >= total),
-            )
+      }
+      if (changingDraftRange && !data.instantPrizes) {
+        const total = data.totalNumbers!;
+        const width = String(Math.max(0, total - 1)).length;
+        const prizes = await transaction.campaignInstantPrize.findMany({
+          where: { campaignId: id },
+          select: { exactNumber: true },
+        });
+        if (
+          prizes.some(
+            ({ exactNumber }) =>
+              exactNumber !== null &&
+              (exactNumber.length !== width || Number(exactNumber) >= total),
           )
-            throw new BadRequestException(
-              'A quantidade informada não comporta as cotas premiadas já cadastradas.',
-            );
-        }
+        )
+          throw new BadRequestException(
+            'A quantidade informada não comporta as cotas premiadas já cadastradas.',
+          );
       }
       if (
         data.promotions &&
@@ -459,15 +486,23 @@ export class CampaignsService {
           });
       }
       return transaction.campaign.update({
-        where: { id },
+        where: { id, organizerId: user.id, status: current.status,
+          ...(expectedEditRevision === undefined ? { editRevision: current.editRevision } : {}) },
         data: {
           ...this.scalarData(data, current),
+          // Legacy clients remain compatible, but invalidate every guarded
+          // client's baseline when they write through this endpoint.
+          ...(expectedEditRevision === undefined ? { editRevision: { increment: 1 } } : {}),
           title: data.title,
           slug,
           milestoneWinnersRemainEligible: data.milestoneWinnersRemainEligible,
         },
         include: campaignInclude,
       });
+    }).catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
+        throw staleEdit();
+      throw error;
     });
     await this.saveDisplayPreference(id, user.id, data.showParticipants);
     await this.saveTitleDisplayMode(id, user.id, data.titleDisplayMode);
@@ -525,6 +560,7 @@ export class CampaignsService {
     }
     const reactivating = current.status === CampaignStatus.PAUSED;
     if (reactivating) this.requireOriginalPublication(current);
+    const authorizationRequired = authorizationForPublication(current);
     const missing = this.publishChecklist(current);
     if (missing.length) {
       throw new BadRequestException(
@@ -538,10 +574,14 @@ export class CampaignsService {
           id,
           status: current.status,
           publicationBlocked: false,
+          editRevision: current.editRevision,
+          updatedAt: current.updatedAt,
           ...(reactivating ? { publishedAt: current.publishedAt } : {}),
         },
         data: {
           status: CampaignStatus.PUBLISHED,
+          authorizationRequired,
+          editRevision: { increment: 1 },
           ...(reactivating
             ? {}
             : {
@@ -575,7 +615,7 @@ export class CampaignsService {
     }
     const campaign = await this.prisma.campaign.update({
       where: { id },
-      data: { status: CampaignStatus.PAUSED },
+      data: { status: CampaignStatus.PAUSED, editRevision: { increment: 1 } },
       include: campaignInclude,
     });
     return this.serialize(campaign);
@@ -593,7 +633,7 @@ export class CampaignsService {
     }
     const campaign = await this.prisma.campaign.update({
       where: { id },
-      data: { status: CampaignStatus.FINISHED },
+      data: { status: CampaignStatus.FINISHED, editRevision: { increment: 1 } },
       include: campaignInclude,
     });
     return this.serialize(campaign);
@@ -610,6 +650,7 @@ export class CampaignsService {
         shortDescription: source.shortDescription,
         description: source.description,
         regulation: source.regulation,
+        promotionModality: source.promotionModality,
         category: source.category,
         mainPrizeName: source.mainPrizeName,
         mainPrizeDescription: source.mainPrizeDescription,
@@ -1139,6 +1180,14 @@ export class CampaignsService {
       shortDescription: data.shortDescription,
       description: data.description,
       regulation: data.regulation,
+      promotionModality: data.promotionModality,
+      ...(data.promotionModality === undefined ? {} : {
+        authorizationRequired: current?.publishedAt
+          ? current.authorizationRequired
+          : campaignModalityRequirement(data.promotionModality, campaignModalityCatalog()),
+      }),
+      authorizationNumber: data.authorizationNumber === undefined
+        ? undefined : data.authorizationNumber?.trim() || null,
       category: data.category,
       mainPrizeName: data.mainPrizeName,
       mainPrizeDescription: data.mainPrizeDescription,
@@ -1371,6 +1420,15 @@ export class CampaignsService {
     campaign: CampaignPayload,
     data: CreateCampaignDto,
   ) {
+    if (
+      (campaign.publishedAt || campaign.status === CampaignStatus.PUBLISHED || campaign.status === CampaignStatus.PAUSED) &&
+      ((data.promotionModality !== undefined && data.promotionModality !== campaign.promotionModality) ||
+       (data.authorizationNumber !== undefined && (data.authorizationNumber?.trim() || null) !== campaign.authorizationNumber))
+    ) {
+      throw new BadRequestException(
+        'A modalidade e o número de autorização não podem ser alterados após a publicação.',
+      );
+    }
     if (campaign.status === CampaignStatus.DRAFT) return;
     const changedTotal =
       data.totalNumbers !== undefined &&
@@ -1894,7 +1952,12 @@ export class CampaignsService {
   }
 
   private serializePublic(campaign: CampaignPayload) {
-    const owned = this.serialize(campaign);
+    const {
+      promotionModality: _modality,
+      authorizationRequired: _required,
+      editRevision: _revision,
+      ...owned
+    } = this.serialize(campaign);
     const serialized = {
       ...owned,
       // Keep the public prize cards, but not the exact selector, generation

@@ -1,6 +1,8 @@
+import { authorizationForPublication } from '../campaigns/campaign-modality';
 import { isValidCnpj } from '../common/brazilian-documents';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -513,7 +515,26 @@ export class AdminService {
         default:
           throw new BadRequestException('Ação inválida.');
       }
-      const updated = await tx.campaign.update({ where: { id }, data });
+      if (data.status !== undefined) data.editRevision = { increment: 1 };
+      if (data.status === CampaignStatus.PUBLISHED) {
+        data.authorizationRequired = authorizationForPublication(current);
+      }
+      let updated: typeof current;
+      try {
+        updated = await tx.campaign.update({
+          where: {
+            id,
+            ...(data.status === CampaignStatus.PUBLISHED
+              ? { editRevision: current.editRevision, updatedAt: current.updatedAt, status: current.status }
+              : {}),
+          },
+          data,
+        });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
+          throw new ConflictException('A campanha mudou. Atualize antes de publicar.');
+        throw error;
+      }
       await this.audit(
         tx,
         'Campaign',

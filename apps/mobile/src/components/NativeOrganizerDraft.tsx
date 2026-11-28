@@ -11,7 +11,9 @@ import {
   draftSaveFeedback,
   emptyOrganizerDraft,
   formatDraftCharacterCount,
-  includeDraftAuthorizationReference,
+  confirmedCampaignEdit,
+  listOrganizerPromotionModalities,
+  type OrganizerPromotionModality,
   isEditableOrganizerCampaign,
   listOrganizerDrawTemplates,
   mayChooseOrganizerDrawTemplate,
@@ -92,9 +94,9 @@ export function NativeOrganizerDraft({
   const sendingCover = useRef(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-  const [referenceOpen, setReferenceOpen] = useState(false);
-  const [reference, setReference] = useState("");
-  const [referenceError, setReferenceError] = useState("");
+  const [modalities, setModalities] = useState<OrganizerPromotionModality[]>();
+  const [modalitiesUnavailable, setModalitiesUnavailable] = useState(false);
+  const discardAlert = useRef(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [rules, setRules] = useState<OrganizerDrawTemplate[]>();
   const [rulesBusy, setRulesBusy] = useState(false);
@@ -107,14 +109,25 @@ export function NativeOrganizerDraft({
     e instanceof Error ? e.message : "Não foi possível salvar a campanha.";
 
   const dirty = changedDraftFields(fields, loadedDraft.current);
-  const pendingReference = referenceOpen && Boolean(reference.trim());
-  usePreventRemove(dirty || pendingReference || busy || coverBusy, ({ data }) => {
-    if (saving.current || sendingCover.current) return;
-    Alert.alert("Alterações não salvas", "Volte ao editor para salvar ou saia sem manter estas alterações.", [
-      { text: "Continuar editando", style: "cancel" },
-      { text: "Sair sem salvar", style: "destructive", onPress: () => navigation.dispatch(data.action) },
-    ]);
+  usePreventRemove(dirty || busy || coverBusy, ({ data }) => {
+    if (saving.current || sendingCover.current || discardAlert.current) return;
+    discardAlert.current = true;
+    Alert.alert("Sair sem salvar?", "Suas alterações serão perdidas.", [
+      { text: "Continuar editando", style: "cancel", onPress: () => { discardAlert.current = false; } },
+      { text: "Sair sem salvar", style: "destructive", onPress: () => {
+        discardAlert.current = false;
+        navigation.dispatch(data.action);
+      } },
+    ], { cancelable: true, onDismiss: () => { discardAlert.current = false; } });
   });
+
+  useEffect(() => {
+    let alive = true;
+    void listOrganizerPromotionModalities(client).then((items) => {
+      if (alive && sameAccount()) { setModalities(items); setModalitiesUnavailable(false); }
+    }).catch(() => { if (alive && sameAccount()) setModalitiesUnavailable(true); });
+    return () => { alive = false; };
+  }, [organizerId, revision, reload]);
 
   useEffect(() => {
     active.current = true;
@@ -192,16 +205,12 @@ export function NativeOrganizerDraft({
     creationUncertain,
     busy,
     saved,
-    dirty: dirty || pendingReference,
+    dirty,
     copyOnly: Boolean(copyOnly),
     existing: Boolean(draft),
   });
   function goStep(next: number) {
     if (saving.current || sendingCover.current) return;
-    if (pendingReference) {
-      setReferenceError("Adicione o número ao texto ou cancele antes de mudar de etapa.");
-      return;
-    }
     Keyboard.dismiss();
     if (next > step) {
       try {
@@ -217,10 +226,6 @@ export function NativeOrganizerDraft({
 
   function save() {
     if (!editable || saving.current || sendingCover.current || creationUncertain || !sameAccount()) return;
-    if (pendingReference) {
-      setReferenceError("Adicione o número ao texto ou cancele antes de salvar.");
-      return;
-    }
     Keyboard.dismiss();
     saving.current = true;
     setBusy(true);
@@ -234,7 +239,8 @@ export function NativeOrganizerDraft({
       const result = await saveOrganizerCampaign(client, fields, baseline);
       responded = true;
       if (!active.current || !sameAccount()) return;
-      if (!confirmedDraftWrite(result, organizerId, baseline))
+      if (!confirmedDraftWrite(result, organizerId, baseline) ||
+          (result !== baseline && !confirmedCampaignEdit(baseline, result)))
         throw new Error("Não foi possível confirmar o salvamento. Confira a campanha na lista.");
       // Refresh the differential-save baseline only after the owning API confirms.
       // The no-op path returns the original baseline; do not roll the cover back.
@@ -250,6 +256,8 @@ export function NativeOrganizerDraft({
           (cause.status === 0 || cause.status >= 500 || (cause.status >= 200 && cause.status < 300))))) {
         setCreationUncertain(true);
         setError("Não foi possível confirmar se o rascunho foi criado. Confira na lista de campanhas antes de iniciar outro. Os dados ainda estão neste formulário.");
+      } else if (cause instanceof ApiError && cause.status === 412) {
+        setError("A campanha foi alterada em outro lugar. Suas alterações continuam no formulário. Copie o que precisa preservar e reabra o rascunho para conferir a versão atual.");
       } else {
         setError(errorMessage(cause));
       }
@@ -275,17 +283,9 @@ export function NativeOrganizerDraft({
     }
   }
 
-  function addAuthorizationReference() {
-    if (operationBusy || !sameAccount()) return;
-    try {
-      update("regulation")(includeDraftAuthorizationReference(fields.regulation, reference));
-      setReference("");
-      setReferenceError("");
-      setReferenceOpen(false);
-    } catch (cause) {
-      setReferenceError(errorMessage(cause));
-    }
-  }
+  const selectedModality = modalities?.find(({ key }) => key === fields.promotionModality);
+  const authorizationRequired = selectedModality?.authorizationRequired ??
+    (fields.promotionModality === draft?.promotionModality && draft?.authorizationRequired === true);
 
   const formContent = (
     <PremiumPage key={wizard ? phase.key : title} title={title} top={false} bottom={!editable}>
@@ -364,28 +364,30 @@ export function NativeOrganizerDraft({
                   disabled={operationBusy}
                   onPress={() => Alert.alert("Geração não disponível", "Por enquanto, use o modelo editável ou escreva seu regulamento.")}
                 />
-                {referenceOpen ? (
+                {!!modalities?.length && (
+                  <View style={{ gap: 6 }}>
+                    <PremiumMessage message="Modalidade da promoção" />
+                    {modalities.map(({ key, label }) => (
+                      <PremiumButton key={key} title={label} filled={fields.promotionModality === key}
+                        disabled={operationBusy} onPress={() => update("promotionModality")(key)} />
+                    ))}
+                  </View>
+                )}
+                {modalities !== undefined ? (
                   <>
                     <PremiumField
-                      label="Número de autorização/certificado da promoção"
-                      placeholder="Como consta no documento"
-                      value={reference}
+                      label={authorizationRequired ? "Número de autorização/certificado (obrigatório para publicar)" : "Número de autorização/certificado da promoção"}
+                      placeholder="Ex.: 1234/2026"
+                      value={fields.authorizationNumber ?? ""}
                       editable={!operationBusy}
                       maxLength={80}
-                      onChangeText={(value) => { setReference(value); setReferenceError(""); }}
+                      onChangeText={update("authorizationNumber")}
                     />
-                    <PremiumMessage message="Adicione somente se for aplicável. A referência não é verificada pelo app e ficará visível no regulamento quando a campanha for publicada." />
-                    {!!referenceError && <PremiumMessage error message={referenceError} />}
-                    <PremiumButton title="Adicionar ao texto" disabled={operationBusy || !reference.trim()} onPress={addAuthorizationReference} />
-                    <PremiumButton title="Cancelar inclusão" disabled={operationBusy} onPress={() => {
-                      setReference("");
-                      setReferenceError("");
-                      setReferenceOpen(false);
-                    }} />
+                    <PremiumMessage message="Número informado pelo organizador. Será exibido ao publicar e não é verificado pela SorteX." />
                   </>
-                ) : (
-                  <PremiumButton title="Incluir número de autorização ou certificado" disabled={operationBusy} onPress={() => setReferenceOpen(true)} />
-                )}
+                ) : modalitiesUnavailable ? (
+                  <PremiumMessage message="O campo de autorização não está disponível nesta versão do serviço." />
+                ) : null}
               </PremiumPanel>}
               {phase.key === "prizes" && <PremiumPanel title="Prêmio principal">
                 <PremiumField

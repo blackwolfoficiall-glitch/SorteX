@@ -1073,6 +1073,10 @@ model Campaign {
   shortDescription               String?
   description                    String?
   regulation                     String?
+  promotionModality              String?                   @db.VarChar(48)
+  authorizationNumber            String?                   @db.VarChar(80)
+  authorizationRequired          Boolean                   @default(false)
+  editRevision                   Int                       @default(0)
   status                         CampaignStatus            @default(DRAFT)
   category                       CampaignCategory          @default(OTHER)
   mainPrizeName                  String?

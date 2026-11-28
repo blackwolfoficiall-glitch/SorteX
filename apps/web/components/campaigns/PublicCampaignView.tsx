@@ -824,14 +824,22 @@ export default function PublicCampaignView({
         {(campaign.shortDescription ||
           campaign.mainPrizeDescription ||
           campaign.regulation ||
+          campaign.authorizationNumber ||
           drawRule) && (
           <div id="regulamento" className="scroll-mt-24">
             <Card className="overflow-hidden">
-              <details className="group p-5 sm:p-7">
+              <details className="group p-5 sm:p-7" open={campaign.authorizationNumber ? true : undefined}>
                 <summary className="flex cursor-pointer list-none items-center justify-between text-xl font-black">
                   Descrição e regulamento{" "}
                   <ChevronDown className="transition group-open:rotate-180" />
                 </summary>
+                {campaign.authorizationNumber && (
+                  <dl className="mt-5 rounded-xl border p-4">
+                    <dt className="font-bold">Número de autorização</dt>
+                    <dd className="break-all">{campaign.authorizationNumber}</dd>
+                    <dd className="mt-1 text-sm">Número informado pelo organizador</dd>
+                  </dl>
+                )}
                 <div className="mt-6 grid gap-5 md:grid-cols-2">
                   {campaign.shortDescription && (
                     <TextBlock

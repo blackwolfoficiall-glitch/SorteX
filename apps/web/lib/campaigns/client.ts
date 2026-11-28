@@ -3,6 +3,7 @@ import type {
   Campaign,
   CampaignDraft,
   CampaignMilestone,
+  CampaignPromotionModality,
   DrawRuleSimulation,
   DrawRuleTemplate,
 } from "./types";
@@ -22,12 +23,14 @@ export function getMyCampaigns(status?: string) {
 }
 export const getCampaign = (id: string) =>
   authRequest<Campaign>(`/api/campaigns/${id}`, { cache: "no-store" });
+export const getCampaignModalities = () =>
+  authRequest<{ modalities: CampaignPromotionModality[] }>("/api/campaigns/modalities", { cache: "no-store" });
 export const createCampaign = (data: CampaignDraft = {}) =>
   authRequest<Campaign>("/api/campaigns", {
     method: "POST",
     body: JSON.stringify(data),
   });
-export const updateCampaign = (id: string, data: CampaignDraft) =>
+export const updateCampaign = (id: string, data: CampaignDraft & { expectedEditRevision?: number }) =>
   authRequest<Campaign>(`/api/campaigns/${id}`, {
     method: "PATCH",
     body: JSON.stringify(data),

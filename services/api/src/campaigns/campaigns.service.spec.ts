@@ -50,6 +50,10 @@ function campaign(overrides: Record<string, unknown> = {}) {
     shortDescription: 'Concorra a um Corolla.',
     description: 'Campanha completa.',
     regulation: 'Regulamento da campanha.',
+    authorizationNumber: null,
+    promotionModality: null,
+    authorizationRequired: false,
+    editRevision: 0,
     status: CampaignStatus.DRAFT,
     category: CampaignCategory.AUTOMOBILE,
     mainPrizeName: 'Corolla',
@@ -625,6 +629,8 @@ describe('CampaignsService', () => {
           id: 'campaign-1',
           status: CampaignStatus.DRAFT,
           publicationBlocked: false,
+          editRevision: 0,
+          updatedAt: expect.any(Date),
         },
       }),
     );
@@ -665,8 +671,11 @@ describe('CampaignsService', () => {
           status: CampaignStatus.PAUSED,
           publicationBlocked: false,
           publishedAt,
+          editRevision: 0,
+          updatedAt: expect.any(Date),
         },
-        data: { status: CampaignStatus.PUBLISHED },
+        data: { status: CampaignStatus.PUBLISHED, authorizationRequired: false,
+          editRevision: { increment: 1 } },
       }),
     );
   });
@@ -694,7 +703,8 @@ describe('CampaignsService', () => {
     });
     expect(prisma.campaign.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { status: CampaignStatus.PUBLISHED },
+        data: { status: CampaignStatus.PUBLISHED, authorizationRequired: false,
+          editRevision: { increment: 1 } },
       }),
     );
   });
@@ -741,7 +751,7 @@ describe('CampaignsService', () => {
 
     expect(prisma.campaign.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { status: CampaignStatus.PAUSED },
+        data: { status: CampaignStatus.PAUSED, editRevision: { increment: 1 } },
       }),
     );
     expect(result.status).toBe(CampaignStatus.PAUSED);
@@ -759,7 +769,7 @@ describe('CampaignsService', () => {
 
     expect(prisma.campaign.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: { status: CampaignStatus.FINISHED },
+        data: { status: CampaignStatus.FINISHED, editRevision: { increment: 1 } },
       }),
     );
     expect(result.status).toBe(CampaignStatus.FINISHED);
