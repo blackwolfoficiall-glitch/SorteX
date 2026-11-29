@@ -22,6 +22,9 @@ import {
   TicketStatus,
   UserRole,
 } from '@prisma/client';
+import { isSerializationConflict, serializationBackoff } from '../common/serialization-conflict';
+import { absoluteProviderDate, decideApproval, MIN_PAYMENT_RESERVATION_SECONDS } from './pix-expiry-policy';
+import { queuePaymentReview } from '../payment-reviews/payment-review-queue';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { PrismaService } from '../prisma/prisma.service';
@@ -162,14 +165,19 @@ export class PaymentsService {
       | 'amount'
       | 'expiresAt'
       | 'providerPaymentId'
+      | 'metadata'
     >,
   ) {
+    const now = new Date();
+    const pixExpiresAt = this.pixExpiry(payment.metadata, payment.expiresAt);
     return {
       id: payment.id,
       purchaseId: payment.purchaseId,
       status: payment.status,
       amount: Number(payment.amount),
       expiresAt: payment.expiresAt,
+      pixExpiresAt,
+      serverNow: now,
       environment: 'sandbox' as const,
       awaitingProvider: !payment.providerPaymentId,
     };
@@ -232,7 +240,7 @@ export class PaymentsService {
       );
     const fingerprint = createHash('sha256')
       .update(
-        `${payment.id}:${gatewayPayment.status}:${gatewayPayment.rawStatus || ''}`,
+        `${payment.id}:${gatewayPayment.status}:${gatewayPayment.rawStatus || ''}:${gatewayPayment.approvedAt?.toISOString() ?? ''}:${gatewayPayment.expiresAt?.toISOString() ?? ''}`,
       )
       .digest('hex')
       .slice(0, 24);
@@ -296,110 +304,6 @@ export class PaymentsService {
       orderBy: { createdAt: 'desc' },
     });
     return payments.map((payment) => this.sanitize(payment));
-  }
-
-  async cancel(id: string, user: AuthenticatedUser) {
-    this.ensureBuyer(user);
-    const current = await this.findOwned(id, user.id);
-    const cancellableStatuses: PaymentStatus[] = [
-      PaymentStatus.CREATED,
-      PaymentStatus.PENDING,
-      PaymentStatus.PROCESSING,
-    ];
-    if (current.status === PaymentStatus.CANCELLED)
-      return this.sanitize(current);
-    if (!cancellableStatuses.includes(current.status)) {
-      throw new BadRequestException('Este pagamento não pode ser cancelado.');
-    }
-    if (!current.providerPaymentId) {
-      // The create request may already be at the provider, even if we have
-      // not received or saved its order ID. Keep the reservation until linked.
-      throw new ConflictException(
-        'O pedido ainda está sendo vinculado. Atualize o pagamento antes de cancelar.',
-      );
-    }
-    await this.requireSinglePaymentAttempt(this.prisma, current);
-    if (this.jsonObject(current.metadata).nativeSandboxPix === true)
-      this.requireNativeSandboxPix();
-    const cancelled = await this.gateways
-      .get(current.provider)
-      .cancelPayment(current.providerPaymentId);
-    if (
-      cancelled.status !== PaymentStatus.CANCELLED ||
-      cancelled.orderClosure !== PaymentStatus.CANCELLED ||
-      cancelled.providerPaymentId !== current.providerPaymentId ||
-      cancelled.externalReference !== current.externalReference ||
-      !current.amount.equals(cancelled.amount)
-    ) {
-      throw new ConflictException(
-        'O provedor não confirmou o cancelamento deste pagamento.',
-      );
-    }
-    return this.reconcileSerializable(async (transaction) => {
-      await this.requireSinglePaymentAttempt(transaction, current);
-      const update = await transaction.payment.updateMany({
-        where: {
-          id,
-          status: { in: cancellableStatuses },
-          providerPaymentId: current.providerPaymentId,
-          purchase: { status: PurchaseStatus.AWAITING_PAYMENT },
-        },
-        data: {
-          status: PaymentStatus.CANCELLED,
-          cancelledAt: new Date(),
-          activePurchaseKey: null,
-        },
-      });
-      if (update.count) {
-        await this.releasePurchase(
-          transaction,
-          current.purchaseId,
-          PurchaseStatus.CANCELLED,
-          {
-            id,
-            providerPaymentId: cancelled.providerPaymentId,
-            status: PaymentStatus.CANCELLED,
-          },
-        );
-      }
-      const payment = await transaction.payment.findUniqueOrThrow({
-        where: { id },
-        include: paymentInclude,
-      });
-      if (payment.status !== PaymentStatus.CANCELLED) {
-        throw new ConflictException(
-          'O pagamento mudou enquanto o cancelamento era confirmado. Atualize o pedido.',
-        );
-      }
-      return this.sanitize(payment);
-    });
-  }
-
-  async requestRefund(id: string, user: AuthenticatedUser) {
-    this.ensureBuyer(user);
-    const payment = await this.findOwned(id, user.id);
-    if (payment.status !== PaymentStatus.APPROVED) {
-      throw new BadRequestException(
-        'Somente pagamentos aprovados podem solicitar análise de estorno.',
-      );
-    }
-    const currentMetadata = this.jsonObject(payment.metadata);
-    await this.prisma.payment.update({
-      where: { id },
-      data: {
-        metadata: {
-          ...currentMetadata,
-          refundRequest: {
-            status: 'REQUESTED',
-            requestedAt: new Date().toISOString(),
-          },
-        },
-      },
-    });
-    return {
-      message: 'Solicitação registrada para análise manual.',
-      status: 'REQUESTED',
-    };
   }
 
   publicConfig() {
@@ -639,6 +543,10 @@ export class PaymentsService {
     nativeSandbox = false,
   ) {
     this.ensureBuyer(user);
+    if ((process.env.PAYMENT_ENV || 'sandbox') !== 'sandbox' ||
+        ![undefined, '', 'false', '0'].includes(process.env.FEATURE_REAL_PAYMENTS)) {
+      throw new ServiceUnavailableException('Vendas reais estão desativadas.');
+    }
     const prepared = await this.preparePayment(
       user,
       purchaseId,
@@ -686,20 +594,21 @@ export class PaymentsService {
               paymentMethodId: card!.paymentMethodId,
               installments: card!.installments,
             });
-      if (
-        nativeSandbox &&
-        (!gatewayResult.providerPaymentId ||
-          !sandboxPixTicketUrl(gatewayResult.boletoUrl) ||
-          gatewayResult.externalReference !==
-            prepared.payment.externalReference ||
-          !new Prisma.Decimal(gatewayResult.amount).equals(
-            prepared.payment.amount,
-          ))
-      ) {
+      if (!gatewayResult.providerPaymentId ||
+          gatewayResult.externalReference !== prepared.payment.externalReference ||
+          gatewayResult.method !== method ||
+          !new Prisma.Decimal(gatewayResult.amount).equals(prepared.payment.amount) ||
+          (nativeSandbox && !sandboxPixTicketUrl(gatewayResult.boletoUrl))) {
         throw new BadGatewayException(
-          'O provedor não confirmou uma cobrança Pix do ambiente de teste.',
+          'O provedor não confirmou uma cobrança correspondente do ambiente de teste.',
         );
       }
+      const gatewayObservedAt = new Date();
+      const acknowledgedExpiry = this.acknowledgedPixExpiry(
+        gatewayResult, prepared.payment.purchase.expiresAt, gatewayObservedAt,
+      );
+      const withholdPix = method === PaymentMethod.PIX &&
+        (!acknowledgedExpiry || acknowledgedExpiry <= gatewayObservedAt);
       const storedStatus = (
         [
           PaymentStatus.APPROVED,
@@ -726,13 +635,13 @@ export class PaymentsService {
             providerPaymentId: gatewayResult.providerPaymentId,
             status: storedStatus,
             pixQrCode:
-              nativeSandbox || blocked ? null : gatewayResult.pixQrCode,
+              nativeSandbox || blocked || withholdPix ? null : gatewayResult.pixQrCode,
             pixQrCodeBase64:
-              nativeSandbox || blocked ? null : gatewayResult.pixQrCodeBase64,
+              nativeSandbox || blocked || withholdPix ? null : gatewayResult.pixQrCodeBase64,
             pixCopyPaste:
-              nativeSandbox || blocked ? null : gatewayResult.pixCopyPaste,
+              nativeSandbox || blocked || withholdPix ? null : gatewayResult.pixCopyPaste,
             boletoUrl:
-              nativeSandbox || blocked ? null : gatewayResult.boletoUrl,
+              nativeSandbox || blocked || withholdPix ? null : gatewayResult.boletoUrl,
             cardBrand: gatewayResult.cardBrand,
             cardLastFour: gatewayResult.cardLastFour,
             installments: gatewayResult.installments ?? card?.installments,
@@ -741,6 +650,11 @@ export class PaymentsService {
               ...metadataObject(latest.metadata),
               ...(blocked && { campaignBlockManualReview: true }),
               providerStatus: gatewayResult.rawStatus || '',
+              ...(acknowledgedExpiry && { providerPixExpiresAt: acknowledgedExpiry.toISOString() }),
+              ...(gatewayResult.status === PaymentStatus.APPROVED &&
+                !metadataObject(latest.metadata).firstConfirmedApprovalAt && {
+                  firstConfirmedApprovalAt: gatewayObservedAt.toISOString(),
+                }),
             },
             ...(storedStatus === PaymentStatus.REJECTED
               ? {
@@ -786,7 +700,7 @@ export class PaymentsService {
     installments?: number,
     nativeSandbox = false,
   ) {
-    return this.prisma.$transaction(
+    return this.reconcileSerializable(
       async (transaction) => {
         const existing = await transaction.payment.findUnique({
           where: { activePurchaseKey: purchaseId },
@@ -814,7 +728,6 @@ export class PaymentsService {
               'Já existe uma tentativa de pagamento criada por outro fluxo.',
             );
           if (
-            nativeSandbox &&
             !existing.providerPaymentId &&
             (existing.purchase.status !== PurchaseStatus.AWAITING_PAYMENT ||
               existing.purchase.expiresAt <= new Date())
@@ -869,8 +782,8 @@ export class PaymentsService {
           profile: purchase.campaign.organizer.organizerProfile,
         });
         const minimumWindowSeconds = Math.max(
-          1800,
-          Number(process.env.PAYMENT_RESERVATION_TTL_SECONDS || 1800),
+          MIN_PAYMENT_RESERVATION_SECONDS,
+          Number(process.env.PAYMENT_RESERVATION_TTL_SECONDS) || MIN_PAYMENT_RESERVATION_SECONDS,
         );
         const expiresAt = new Date(
           Math.max(
@@ -918,6 +831,7 @@ export class PaymentsService {
               platformFeeRule: fee.reason,
               platformFeeSource: fee.source,
               paymentEnvironment: process.env.PAYMENT_ENV || 'sandbox',
+              ...(method === PaymentMethod.PIX && { requiresProviderPixExpiry: true }),
               ...(nativeSandbox ? { nativeSandboxPix: true } : {}),
             },
           },
@@ -925,7 +839,6 @@ export class PaymentsService {
         });
         return { payment, existing: false };
       },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
   }
 
@@ -984,7 +897,7 @@ export class PaymentsService {
   private async reconcileSerializable<T>(
     reconcile: (transaction: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
         return await this.prisma.$transaction(reconcile, {
           isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
@@ -992,12 +905,8 @@ export class PaymentsService {
       } catch (error) {
         // PostgreSQL aborted the whole transaction; no intermediate writes
         // survived. Re-read state in a new transaction, never repeat the SDK.
-        if (
-          !(error instanceof Prisma.PrismaClientKnownRequestError) ||
-          error.code !== 'P2034'
-        ) {
-          throw error;
-        }
+        if (!isSerializationConflict(error)) throw error;
+        if (attempt < 4) await serializationBackoff(attempt);
       }
     }
     throw new ServiceUnavailableException(
@@ -1008,6 +917,7 @@ export class PaymentsService {
   private async processGatewayUpdate(
     eventId: string,
     gateway: GatewayPaymentResult,
+    gatewayObservedAt = new Date(),
   ) {
     const result = await this.reconcileSerializable(
       // Event acknowledgement and accounting must commit together.
@@ -1167,10 +1077,46 @@ export class PaymentsService {
             PurchaseStatus.CANCELLED,
             PurchaseStatus.EXPIRED,
           ];
-          if (closedPurchases.includes(payment.purchase.status)) {
-            throw new ConflictException(
-              'Pagamento confirmado após encerramento da reserva; requer análise manual.',
-            );
+          const metadata = metadataObject(payment.metadata);
+          const observed = absoluteProviderDate(metadata.firstConfirmedApprovalAt) ?? gatewayObservedAt;
+          const storedExpiry = this.pixExpiry(payment.metadata, payment.purchase.expiresAt);
+          const readExpiry = this.acknowledgedPixExpiry(gateway, payment.purchase.expiresAt, gatewayObservedAt);
+          const pixExpiresAt = storedExpiry ?? readExpiry;
+          const conflictingExpiry = Boolean(storedExpiry && gateway.expiresAt &&
+            storedExpiry.getTime() !== gateway.expiresAt.getTime());
+          const requiresExpiry = conflictingExpiry ||
+            (metadata.requiresProviderPixExpiry === true && !pixExpiresAt);
+          const deadline = pixExpiresAt ?? payment.purchase.expiresAt;
+          const timing = decideApproval({
+            deadline,
+            verifiedAt: gatewayObservedAt,
+            firstConfirmedAt: observed,
+            approvedAt: gateway.approvedAt,
+            invalidTimestamp: gateway.approvalTimestampInvalid,
+            earliestPossibleAt: gateway.issuedAt,
+          });
+          const late = closedPurchases.includes(payment.purchase.status) ||
+            metadata.approvedWithoutTicket === true ||
+            timing === 'LATE';
+          const pending = requiresExpiry || timing !== 'ON_TIME';
+          if (late || pending) {
+            const reason = late ? 'APPROVED_WITHOUT_TICKET' :
+              timing === 'DEADLINE_AMBIGUOUS' ? 'APPROVAL_WINDOW_UNCERTAIN' : 'EVIDENCE_PENDING';
+            const updated = await transaction.payment.update({
+              where: { id: payment.id }, data: { metadata: {
+                ...metadata,
+                ...(pixExpiresAt && { providerPixExpiresAt: pixExpiresAt.toISOString() }),
+                firstConfirmedApprovalAt: observed.toISOString(),
+                approvalEvidenceReview: reason,
+                ...(late && { approvedWithoutTicket: true }),
+              } },
+            });
+            if (reason !== 'EVIDENCE_PENDING')
+              await queuePaymentReview(transaction, payment.id, reason, gatewayObservedAt);
+            await transaction.paymentEvent.update({where: {id: eventId}, data: {
+              paymentId: payment.id, processed: true, processedAt: gatewayObservedAt, errorMessage: reason,
+            }});
+            return {payment: updated, duplicate: false, late: late && metadata.approvedWithoutTicket !== true};
           }
           const sold = await transaction.ticket.updateMany({
             where: {
@@ -1184,13 +1130,20 @@ export class PaymentsService {
               'Quantidade de títulos reservados divergente.',
             );
           }
-          const now = new Date();
+          const now = gateway.approvedAt ?? observed;
           await transaction.payment.update({
             where: { id: payment.id },
             data: {
               status: PaymentStatus.APPROVED,
               approvedAt: now,
               failureReason: null,
+              metadata: {
+                ...metadata,
+                ...(pixExpiresAt && { providerPixExpiresAt: pixExpiresAt.toISOString() }),
+                firstConfirmedApprovalAt: observed.toISOString(),
+                approvalEvidenceReview: null,
+                approvalTimeSource: gateway.approvedAt ? 'PROVIDER' : 'FIRST_CONFIRMED_OBSERVATION',
+              },
             },
           });
           await transaction.purchase.update({
@@ -1267,10 +1220,95 @@ export class PaymentsService {
         };
       },
     );
+    if ('late' in result && result.late) {
+      throw new ConflictException('Pagamento confirmado após encerramento da reserva; requer análise manual.');
+    }
     if (!result.duplicate && result.payment.status === PaymentStatus.APPROVED) {
       await this.campaignMilestones.evaluateReached(result.payment.campaignId);
     }
     return result;
+  }
+
+  async reconcileExpirationPayment(paymentId: string): Promise<{
+    outcome: 'RESOLVED' | 'RETRY' | 'MANUAL'; reason?: string;
+  }> {
+    let payment = await this.prisma.payment.findUnique({
+      where: {id: paymentId}, include: {purchase: true},
+    });
+    if (metadataObject(payment?.metadata).approvedWithoutTicket === true)
+      return {outcome: 'MANUAL', reason: 'APPROVED_WITHOUT_TICKET'};
+    if (!payment || payment.purchase.status === PurchaseStatus.PAID ||
+        payment.purchase.status === PurchaseStatus.CANCELLED ||
+        payment.purchase.status === PurchaseStatus.EXPIRED)
+      return {outcome: 'RESOLVED'};
+    const provider = this.gateways.get(payment.provider);
+    if (!payment.providerPaymentId) {
+      const linked = await provider.findPaymentByReference?.(payment.externalReference, payment.createdAt);
+      if (!linked || !linked.providerPaymentId ||
+          linked.externalReference !== payment.externalReference ||
+          linked.method !== payment.method ||
+          !new Prisma.Decimal(linked.amount).equals(payment.amount))
+        return {outcome: 'RETRY', reason: 'PAYMENT_NOT_LINKED'};
+      await this.prisma.payment.updateMany({
+        where: {id: payment.id, providerPaymentId: null, status: PaymentStatus.CREATED},
+        data: {providerPaymentId: linked.providerPaymentId},
+      });
+      payment = await this.prisma.payment.findUniqueOrThrow({
+        where: {id: payment.id}, include: {purchase: true},
+      });
+      if (!payment.providerPaymentId || payment.providerPaymentId !== linked.providerPaymentId)
+        return {outcome: 'RETRY', reason: 'PAYMENT_NOT_LINKED'};
+    }
+    const status = await provider.getPaymentStatus(payment.providerPaymentId);
+    const observedAt = new Date();
+    if (status.providerPaymentId !== payment.providerPaymentId ||
+        status.externalReference !== payment.externalReference ||
+        !new Prisma.Decimal(status.amount).equals(payment.amount))
+      return {outcome: 'MANUAL', reason: 'GATEWAY_DATA_MISMATCH'};
+    const key = createHash('sha256').update(JSON.stringify([
+      payment.id, status.status, status.rawStatus, status.approvedAt, status.expiresAt,
+      status.orderClosure, status.approvalTimestampInvalid,
+    ])).digest('hex');
+    const event = await this.createOrReadPaymentEvent({
+      paymentId: payment.id, provider: payment.provider, providerEventId: `expiry-${key}`,
+      eventType: 'PAYMENT_EXPIRY_RECHECK', payload: {source: 'EXPIRY_WORKER', status: status.status},
+    });
+    try {
+      await this.processGatewayUpdate(event.id, status, observedAt);
+    } catch (error) {
+      if (!(error instanceof ConflictException)) throw error;
+      const row = await this.prisma.payment.findUnique({where: {id: payment.id}});
+      if (!metadataObject(row?.metadata).approvedWithoutTicket) throw error;
+    }
+    const updated = await this.prisma.payment.findUniqueOrThrow({
+      where: {id: payment.id}, include: {purchase: true},
+    });
+    const manual = metadataObject(updated.metadata).approvalEvidenceReview;
+    if (manual === 'APPROVED_WITHOUT_TICKET' || manual === 'APPROVAL_WINDOW_UNCERTAIN')
+      return {outcome: 'MANUAL', reason: manual};
+    if (updated.purchase.status === PurchaseStatus.PAID ||
+        updated.purchase.status === PurchaseStatus.CANCELLED ||
+        updated.purchase.status === PurchaseStatus.EXPIRED) {
+      if (updated.purchase.status === PurchaseStatus.PAID)
+        await this.instantPrizes.detectForPurchase(updated.purchaseId);
+      return {outcome: 'RESOLVED'};
+    }
+    return {outcome: 'RETRY', reason: manual === 'EVIDENCE_PENDING' ? manual : 'GATEWAY_PENDING'};
+  }
+
+  private acknowledgedPixExpiry(gateway: GatewayPaymentResult, reserve: Date, observed: Date) {
+    const expiry = gateway.expiresAt;
+    if (gateway.method !== PaymentMethod.PIX || !expiry || !Number.isFinite(expiry.getTime()) ||
+        expiry > reserve ||
+        (gateway.issuedAt && expiry.getTime() - gateway.issuedAt.getTime() < 30 * 60 * 1000) ||
+        expiry.getTime() > observed.getTime() + 31 * 60 * 1000)
+      return undefined;
+    return expiry;
+  }
+
+  private pixExpiry(metadata: unknown, reserve: Date | null) {
+    const date = absoluteProviderDate(metadataObject(metadata).providerPixExpiresAt);
+    return date && reserve && date <= reserve ? date : null;
   }
 
   private async applyNonApprovedStatus(
@@ -1289,7 +1327,7 @@ export class PaymentsService {
     if (closing) {
       if (gateway.orderClosure !== closing)
         throw new ConflictException(
-          'Encerramento da ordem não confirmado. A reserva continua retida.',
+          'Encerramento da ordem não confirmado. A reserva continua protegida.',
         );
       await this.requireSinglePaymentAttempt(transaction, payment);
     }
@@ -1396,6 +1434,11 @@ export class PaymentsService {
   private sanitize(payment: PaymentPayload) {
     const { publicationBlocked, ...campaign } = payment.purchase.campaign;
     const held = publicationBlocked || blockedPaymentReview(payment.metadata);
+    const now = new Date();
+    const pixExpiresAt = this.pixExpiry(payment.metadata, payment.purchase.expiresAt);
+    const hidePaymentCode = held || (payment.method === PaymentMethod.PIX &&
+      (!pixExpiresAt || pixExpiresAt <= now ||
+        !([PaymentStatus.PENDING, PaymentStatus.PROCESSING] as PaymentStatus[]).includes(payment.status)));
     const profileComplete = !payment.purchase.buyer?.email?.endsWith(
       '@temporary.sortex.local',
     );
@@ -1411,14 +1454,16 @@ export class PaymentsService {
       gatewayFee: Number(payment.gatewayFee),
       netAmount: Number(payment.netAmount),
       currency: payment.currency,
-      pixQrCode: held ? null : payment.pixQrCode,
-      pixQrCodeBase64: held ? null : payment.pixQrCodeBase64,
-      pixCopyPaste: held ? null : payment.pixCopyPaste,
-      boletoUrl: held ? null : payment.boletoUrl,
+      pixQrCode: hidePaymentCode ? null : payment.pixQrCode,
+      pixQrCodeBase64: hidePaymentCode ? null : payment.pixQrCodeBase64,
+      pixCopyPaste: hidePaymentCode ? null : payment.pixCopyPaste,
+      boletoUrl: hidePaymentCode ? null : payment.boletoUrl,
       cardLastFour: payment.cardLastFour,
       cardBrand: payment.cardBrand,
       installments: payment.installments,
       expiresAt: payment.expiresAt,
+      pixExpiresAt,
+      serverNow: now,
       approvedAt: payment.approvedAt,
       rejectedAt: payment.rejectedAt,
       failureReason: payment.failureReason,

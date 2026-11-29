@@ -27,6 +27,8 @@ import { ReservationExpirationService } from './reservation-expiration.service';
 import { CrmSyncService } from '../crm/crm-sync.service';
 import { reservationPricing } from './reservation-pricing';
 import { releaseUnusedCouponCapacity } from './coupon-release';
+import { isSerializationConflict, serializationBackoff } from '../common/serialization-conflict';
+import { MIN_PAYMENT_RESERVATION_SECONDS } from '../payments/pix-expiry-policy';
 import { serializableReservationTransition } from './reservation-transaction';
 import {
   campaignSalesBlockMessage,
@@ -38,12 +40,13 @@ const activeStatuses: PurchaseStatus[] = [
   PurchaseStatus.AWAITING_PAYMENT,
 ];
 const reservationSeconds = Math.max(
-  60,
-  Number(process.env.RESERVATION_TTL_SECONDS || 900),
+  MIN_PAYMENT_RESERVATION_SECONDS,
+  Number(process.env.RESERVATION_TTL_SECONDS) || MIN_PAYMENT_RESERVATION_SECONDS,
 );
 
 const purchaseInclude = {
   buyer: { select: { phone: true, email: true } },
+  payments: { select: { id: true }, take: 1 },
   campaign: {
     select: {
       id: true,
@@ -154,7 +157,7 @@ export class PurchasesService {
     const prior = await this.existingAttempt(input.idempotencyKey, user.id);
     if (prior) return prior;
 
-    const attempts = input.mode === NumberSelectionMode.RANDOM ? 4 : 1;
+    const attempts = 5;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
         const result = await this.prisma.$transaction(
@@ -276,7 +279,10 @@ export class PurchasesService {
             user.id,
           );
           if (committed) return committed;
-          if (attempt + 1 < attempts) continue;
+          if (attempt + 1 < attempts) {
+            await serializationBackoff(attempt);
+            continue;
+          }
           throw new ConflictException(
             'Um ou mais números acabaram de ser reservados. Tente novamente.',
           );
@@ -728,8 +734,8 @@ export class PurchasesService {
 
   private isConcurrencyError(error: unknown) {
     return (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      ['P2002', 'P2034'].includes(error.code)
+      isSerializationConflict(error) ||
+      (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')
     );
   }
 
@@ -743,12 +749,15 @@ export class PurchasesService {
       tickets: unknown[];
       campaign?: { publicationBlocked?: boolean; [key: string]: unknown };
       buyer?: { email: string };
+      payments?: Array<{ id: string }>;
     },
   >(purchase: T) {
     const { publicationBlocked: _privateFlag, ...campaign } =
       purchase.campaign ?? {};
+    const { payments, ...fields } = purchase;
     return {
-      ...purchase,
+      ...fields,
+      ...(payments && { paymentAttempted: payments.length > 0 }),
       ...(purchase.campaign && { campaign }),
       unitPrice: Number(purchase.unitPrice),
       subtotal: Number(purchase.subtotal),

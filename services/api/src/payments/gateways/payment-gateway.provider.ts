@@ -30,6 +30,9 @@ export type GatewayPaymentResult = {
   method: PaymentMethod;
   amount: string;
   expiresAt?: Date;
+  issuedAt?: Date;
+  approvedAt?: Date;
+  approvalTimestampInvalid?: boolean;
   pixQrCode?: string;
   pixQrCodeBase64?: string;
   pixCopyPaste?: string;
@@ -68,8 +71,7 @@ export interface PaymentGatewayProvider {
     input: CreateCardGatewayPaymentInput,
   ): Promise<GatewayPaymentResult>;
   getPaymentStatus(providerPaymentId: string): Promise<GatewayPaymentResult>;
-  cancelPayment(providerPaymentId: string): Promise<GatewayPaymentResult>;
-  refundPayment(providerPaymentId: string): Promise<GatewayPaymentResult>;
+  findPaymentByReference?(reference: string, createdAt: Date): Promise<GatewayPaymentResult | undefined>;
   validateWebhook(context: GatewayWebhookContext): void;
   parseWebhookEvent(context: GatewayWebhookContext): GatewayWebhookEvent;
 }
