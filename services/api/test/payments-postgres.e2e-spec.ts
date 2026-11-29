@@ -59,6 +59,9 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
       APP_ENV: 'staging',
       PAYMENT_ENV: 'sandbox',
       MERCADO_PAGO_ACCESS_TOKEN: 'local-sdk-double-no-real-credential',
+      MERCADO_PAGO_VERIFIED_TEST_TOKEN_SHA256: createHash('sha256')
+        .update('local-sdk-double-no-real-credential')
+        .digest('hex'),
       MERCADO_PAGO_WEBHOOK_SECRET_TEST: secret,
       MERCADO_PAGO_ESTIMATED_FEE_PERCENT: '1.25',
       FINANCE_PIX_AVAILABLE_DAYS: '1',
@@ -495,6 +498,8 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
         .expect(200);
       await manage('pause').expect(201);
       const orderId = `ord-coupon-${run}`;
+      const providerIssued = new Date();
+      const providerExpiry = new Date(providerIssued.getTime() + 30 * 60_000);
       const create = jest
         .spyOn(Order.prototype, 'create')
         .mockImplementation(({ body }) =>
@@ -504,6 +509,10 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
             total_amount: body.total_amount,
             status: 'action_required',
             status_detail: 'waiting_transfer',
+            created_date: providerIssued.toISOString(),
+            transactions: {
+              payments: [{ date_of_expiration: providerExpiry.toISOString() }],
+            },
           }),
         );
       const get = jest
@@ -521,6 +530,7 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
           id: paymentId,
           amount: price.total,
           status: 'PENDING',
+          pixExpiresAt: providerExpiry.toISOString(),
         });
         expect(create).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -529,7 +539,15 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
             }),
           }),
         );
-        await pix().expect(201, checkout.body);
+        await pix()
+          .expect(201)
+          .expect(({ body }) => {
+            const { serverNow, ...stable } = checkout.body;
+            expect(body).toMatchObject(stable);
+            expect(new Date(body.serverNow).getTime()).toBeGreaterThanOrEqual(
+              new Date(serverNow).getTime(),
+            );
+          });
         expect(create).toHaveBeenCalledTimes(1);
         const stored = await prisma.payment.findUniqueOrThrow({
           where: { id: paymentId },
@@ -675,6 +693,8 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
       .expect(201);
     const { id: purchaseId } = reserve.body as { id: string };
     const orderId = `fee-${run}`;
+    const providerIssued = new Date();
+    const providerExpiry = new Date(providerIssued.getTime() + 30 * 60_000);
     const create = jest
       .spyOn(Order.prototype, 'create')
       .mockImplementation(({ body }) =>
@@ -684,6 +704,10 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
           total_amount: body.total_amount,
           status: 'action_required',
           status_detail: 'waiting_transfer',
+          created_date: providerIssued.toISOString(),
+          transactions: {
+            payments: [{ date_of_expiration: providerExpiry.toISOString() }],
+          },
         }),
       );
     const get = jest
@@ -848,7 +872,7 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
         await request(server)
           .post(`/payments/${inFlightId}/cancel`)
           .auth(token, { type: 'bearer' })
-          .expect(409);
+          .expect(410);
         return { ...order, external_reference: body.external_reference };
       });
     const gatewayCancel = jest
@@ -896,29 +920,28 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
           });
       };
 
-      gatewayCancel.mockResolvedValueOnce(gatewayOrder);
-      await cancel().expect(409);
+      await cancel().expect(410);
       await reserve(secondToken).expect(409);
       expect(
         await prisma.payment.findUnique({ where: { id: paymentId } }),
       ).toMatchObject({ status: 'PENDING', activePurchaseKey: purchaseId });
 
-      gatewayCancel.mockResolvedValueOnce({
+      get.mockResolvedValueOnce({
         ...gatewayOrder,
         status: 'canceled',
         status_detail: 'canceled_by_api',
       });
-      const cancelled = await cancel().expect(201);
-      expect(cancelled.body).toMatchObject({
+      await notify('closed').expect(200, {
+        received: true,
+        duplicate: false,
         status: 'CANCELLED',
-        purchase: { status: 'CANCELLED' },
       });
-      await cancel().expect(201, cancelled.body);
+      await cancel().expect(410);
       const reused = await reserve(secondToken).expect(201);
       const newPurchase = (reused.body as { id: string }).id;
 
       await notify('stale', false).expect(401);
-      expect(get).not.toHaveBeenCalled();
+      expect(get).toHaveBeenCalledTimes(1);
       expect(
         await prisma.paymentEvent.count({
           where: { providerEventId: `cancel-${run}-stale` },
@@ -964,8 +987,8 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
         }),
       ).toEqual([{ number: 2, status: 'RESERVED', purchaseId: newPurchase }]);
       expect(await prisma.ledgerEntry.count({ where: { paymentId } })).toBe(0);
-      expect(gatewayCancel).toHaveBeenCalledTimes(2);
-      expect(get).toHaveBeenCalledTimes(3);
+      expect(gatewayCancel).not.toHaveBeenCalled();
+      expect(get).toHaveBeenCalledTimes(4);
     } finally {
       create.mockRestore();
       gatewayCancel.mockRestore();
@@ -1092,7 +1115,7 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
           await request(server)
             .post(`/payments/${current.id}/cancel`)
             .auth(buyer.token, { type: 'bearer' })
-            .expect(409);
+            .expect(410);
           expect(upstreamCancel).not.toHaveBeenCalled();
           const ts = String(Math.floor(Date.now() / 1000));
           const requestId = randomUUID();
@@ -1288,8 +1311,6 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
         });
         return { promise, resolve: open };
       };
-      const cancellationStarted = gate();
-      const releaseCancellation = gate();
       const firstApprovalStarted = gate();
       const secondApprovalStarted = gate();
       const releaseApprovals = gate();
@@ -1323,6 +1344,17 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
           ...pendingOrder,
           status: 'processed',
           status_detail: 'accredited',
+          transactions: {
+            payments: [
+              {
+                amount: '4.00',
+                status: 'processed',
+                status_detail: 'accredited',
+                date_approved: new Date(Date.now() - 40_000).toISOString(),
+                date_of_expiration: new Date(Date.now() - 30_000).toISOString(),
+              } as any,
+            ],
+          },
         };
         const notify = (event: string) => {
           const ts = String(Math.floor(Date.now() / 1000));
@@ -1342,25 +1374,12 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
             })
             .timeout(5_000);
         };
-        cancel.mockImplementationOnce(async () => {
-          cancellationStarted.resolve();
-          await releaseCancellation.promise;
-          return {
-            ...pendingOrder,
-            status: 'canceled',
-            status_detail: 'canceled_by_api',
-          };
-        });
-        const cancelling = request(server)
+        await request(server)
           .post(`/payments/${paymentId}/cancel`)
           .auth(token, { type: 'bearer' })
-          .timeout(5_000)
-          .then((response) => response);
-        inFlight.push(cancelling);
-        await awaitAdapter(cancellationStarted.promise, cancelling);
+          .expect(410);
 
-        // Force local expiration during in-flight cancellation, without sleeps.
-        // An externally pending order must hold the quota despite the local clock.
+        // Force local expiry while the gateway still reports an open order.
         const past = new Date(Date.now() - 30_000);
         await prisma.$transaction([
           prisma.purchase.update({
@@ -1469,20 +1488,25 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
               status: 'EXPIRED',
             });
           } else {
-            releaseCancellation.resolve();
-            const cancelled = await cancelling;
-            expect(cancelled.status).toBe(201);
-            expect(cancelled.body).toMatchObject({
+            get.mockResolvedValueOnce({
+              ...pendingOrder,
+              status: 'canceled',
+              status_detail: 'canceled_by_api',
+            });
+            await notify('cancellation').expect(200, {
+              received: true,
+              duplicate: false,
               status: 'CANCELLED',
-              purchase: { status: 'CANCELLED' },
             });
           }
           const successor = await reserve(competitorToken, true).expect(201);
           successorId = (successor.body as { id: string }).id;
           releaseApprovals.resolve();
           expect((await first).status).toBe(409);
-          get.mockResolvedValueOnce(approvedOrder);
-          await notify('approval').expect(409);
+          await notify('approval').expect(200, {
+            received: true,
+            duplicate: true,
+          });
           if (winner === 'expiry') {
             await notify('expiry').expect(200, {
               received: true,
@@ -1490,13 +1514,8 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
             });
           }
         }
-        if (winner !== 'cancellation') {
-          releaseCancellation.resolve();
-          expect((await cancelling).status).toBe(409);
-        }
-
-        expect(cancel).toHaveBeenCalledTimes(1);
-        expect(get).toHaveBeenCalledTimes(winner === 'expiry' ? 5 : 4);
+        expect(cancel).not.toHaveBeenCalled();
+        expect(get).toHaveBeenCalledTimes(4);
         const snapshot = await prisma.payment.findUniqueOrThrow({
           where: { id: paymentId },
           include: { purchase: true, campaign: true, ledgerEntries: true },
@@ -1594,8 +1613,8 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
           const late = events.find(
             (event) => event.providerEventId === `race-${run}-approval`,
           );
-          expect(late?.processed).toBe(false);
-          expect(late?.errorMessage).toContain('requer análise manual');
+          expect(late?.processed).toBe(true);
+          expect(late?.errorMessage).toBe('APPROVED_WITHOUT_TICKET');
           if (winner === 'expiry') {
             expect(events).toContainEqual({
               providerEventId: `race-${run}-expiry`,
@@ -1603,11 +1622,10 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
               errorMessage: null,
             });
           }
-          expect(events).toHaveLength(winner === 'expiry' ? 2 : 1);
+          expect(events).toHaveLength(2);
         }
       } finally {
         releaseApprovals.resolve();
-        releaseCancellation.resolve();
         await Promise.allSettled(inFlight);
         create.mockRestore();
         cancel.mockRestore();
@@ -1942,6 +1960,7 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
         });
     }
     const lookup = jest.spyOn(Order.prototype, 'get');
+    const providerExpiry = new Date(Date.now() + 30 * 60_000).toISOString();
     const sdk = jest
       .spyOn(Order.prototype, 'create')
       .mockImplementation(async ({ body }) => {
@@ -1974,6 +1993,7 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
           transactions: {
             payments: [
               {
+                date_of_expiration: providerExpiry,
                 payment_method: {
                   type: 'bank_transfer',
                   ticket_url:
@@ -2030,9 +2050,14 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
         status: 'PENDING',
         environment: 'sandbox',
         expiresAt: expect.any(String),
+        pixExpiresAt: providerExpiry,
+        serverNow: expect.any(String),
         awaitingProvider: false,
       });
-      await send().expect(201, first.body);
+      const { serverNow: _firstClock, ...stable } = first.body;
+      await send()
+        .expect(201)
+        .expect(({ body }) => expect(body).toMatchObject(stable));
       expect(sdk).toHaveBeenCalledTimes(1);
       expect(
         await prisma.payment.count({ where: { purchaseId: purchase.id } }),
@@ -2048,7 +2073,8 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
       await request(app.getHttpServer())
         .get(nativeUrl + '/purchase/' + purchase.id)
         .auth(token, { type: 'bearer' })
-        .expect(200, first.body);
+        .expect(200)
+        .expect(({ body }) => expect(body).toMatchObject(stable));
       await request(app.getHttpServer())
         .get(nativeUrl + '/purchase/' + purchase.id)
         .auth(secondToken, { type: 'bearer' })

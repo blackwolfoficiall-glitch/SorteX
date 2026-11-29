@@ -1,6 +1,9 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { Prisma, type PrismaClient } from '@prisma/client';
-import { isSerializationConflict, serializationBackoff } from '../common/serialization-conflict';
+import {
+  isSerializationConflict,
+  serializationBackoff,
+} from '../common/serialization-conflict';
 
 export async function serializableReservationTransition<T>(
   prisma: Pick<PrismaClient, '$transaction'>,

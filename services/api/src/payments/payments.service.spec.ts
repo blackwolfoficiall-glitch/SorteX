@@ -18,6 +18,7 @@ import {
 } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { PaymentsService } from './payments.service';
+import { PaymentsController } from './payments.controller';
 
 const buyer = {
   id: 'buyer-1',
@@ -69,7 +70,10 @@ function payment(overrides: Record<string, unknown> = {}) {
     cancelledAt: null,
     refundedAt: null,
     failureReason: null,
-    metadata: { providerStatus: 'pending' },
+    metadata: {
+      providerStatus: 'pending',
+      providerPixExpiresAt: new Date(Date.now() + 1_799_000).toISOString(),
+    },
     createdAt: new Date(),
     updatedAt: new Date(),
     purchase: {
@@ -132,16 +136,15 @@ describe('PaymentsService', () => {
   beforeEach(() => {
     prisma = {
       $queryRaw: jest.fn().mockResolvedValue([{ publicationBlocked: false }]),
+      paymentExpirationReview: { upsert: jest.fn() },
       payment: {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
         findMany: jest.fn(),
-        findUniqueOrThrow: jest
-          .fn()
-          .mockResolvedValue({
-            ...payment(),
-            campaign: { publicationBlocked: false },
-          }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          ...payment(),
+          campaign: { publicationBlocked: false },
+        }),
         create: jest.fn(),
         update: jest.fn(),
         count: jest.fn(),
@@ -834,12 +837,42 @@ describe('PaymentsService', () => {
     expect(result).not.toHaveProperty('activePurchaseKey');
   });
 
-  it('bloqueia cancelamento de pagamento aprovado', async () => {
-    prisma.payment.findFirst.mockResolvedValue(
-      payment({ status: PaymentStatus.APPROVED }),
+  it('encerra cancelamento e solicitação de estorno na SorteX sem chamar o gateway', () => {
+    const controller = new PaymentsController(service);
+    expect(() => controller.cancel()).toThrow(
+      'Esta ação não é feita pela SorteX',
     );
-    await expect(service.cancel('payment-1', buyer)).rejects.toBeInstanceOf(
-      BadRequestException,
+    expect(() => controller.refundRequest()).toThrow(
+      'Esta ação não é feita pela SorteX',
     );
+    expect(provider.cancelPayment).not.toHaveBeenCalled();
+  });
+
+  it('vendas reais bloqueadas antes de preparar ou chamar o provedor', async () => {
+    const mode = process.env.PAYMENT_ENV;
+    process.env.PAYMENT_ENV = 'production';
+    try {
+      await expect(
+        service.createPix(buyer, {
+          purchaseId: 'purchase-1',
+          acceptedTerms: true,
+        }),
+      ).rejects.toThrow('Vendas reais estão desativadas');
+      expect(provider.createPixPayment).not.toHaveBeenCalled();
+    } finally {
+      if (mode === undefined) delete process.env.PAYMENT_ENV;
+      else process.env.PAYMENT_ENV = mode;
+    }
+  });
+
+  it('não expõe código de Pix de uma geração sem vencimento confirmado', async () => {
+    prisma.payment.findFirst.mockResolvedValue(payment({ metadata: {} }));
+    const result = await service.get('payment-1', buyer);
+    expect(result).toMatchObject({
+      pixExpiresAt: null,
+      pixCopyPaste: null,
+      pixQrCodeBase64: null,
+    });
+    expect(result.serverNow).toBeInstanceOf(Date);
   });
 });

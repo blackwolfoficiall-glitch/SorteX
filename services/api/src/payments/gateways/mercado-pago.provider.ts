@@ -86,14 +86,20 @@ export class MercadoPagoGatewayProvider implements PaymentGatewayProvider {
   }
 
   async findPaymentByReference(reference: string, createdAt: Date) {
-    const search = await this.order().search({options: {
-      begin_date: new Date(createdAt.getTime() - 60_000).toISOString(),
-      end_date: new Date().toISOString(),
-      external_reference: reference,
-      page_size: 2,
-    }});
-    if (search.data?.length !== 1 || String(search.paging?.total) !== '1' ||
-        search.data[0].external_reference !== reference) return undefined;
+    const search = await this.order().search({
+      options: {
+        begin_date: new Date(createdAt.getTime() - 60_000).toISOString(),
+        end_date: new Date().toISOString(),
+        external_reference: reference,
+        page_size: 2,
+      },
+    });
+    if (
+      search.data?.length !== 1 ||
+      String(search.paging?.total) !== '1' ||
+      search.data[0].external_reference !== reference
+    )
+      return undefined;
     return this.normalize(search.data[0]);
   }
 
@@ -186,9 +192,16 @@ export class MercadoPagoGatewayProvider implements PaymentGatewayProvider {
       );
     }
     const expected = process.env.MERCADO_PAGO_VERIFIED_TEST_TOKEN_SHA256 || '';
-    if (!/^[a-f0-9]{64}$/.test(expected) ||
-        !timingSafeEqual(Buffer.from(expected, 'hex'), createHash('sha256').update(accessToken).digest())) {
-      throw new ServiceUnavailableException('Credencial de teste do Mercado Pago não verificada.');
+    if (
+      !/^[a-f0-9]{64}$/.test(expected) ||
+      !timingSafeEqual(
+        Buffer.from(expected, 'hex'),
+        createHash('sha256').update(accessToken).digest(),
+      )
+    ) {
+      throw new ServiceUnavailableException(
+        'Credencial de teste do Mercado Pago não verificada.',
+      );
     }
     return new Order(
       new MercadoPagoConfig({
@@ -316,8 +329,12 @@ export class MercadoPagoGatewayProvider implements PaymentGatewayProvider {
       throw new BadGatewayException('Mercado Pago retornou uma ordem sem ID.');
     }
     const payments = response.transactions?.payments ?? [];
-    if (payments.length > 1) throw new BadGatewayException('Ordem com múltiplos pagamentos exige verificação.');
-    const payment = payments[0] as (typeof payments)[number] & { date_approved?: unknown } | undefined;
+    if (payments.length > 1)
+      throw new BadGatewayException(
+        'Ordem com múltiplos pagamentos exige verificação.',
+      );
+    const payment = payments[0] as
+      ((typeof payments)[number] & { date_approved?: unknown }) | undefined;
     const approvalDate = absoluteProviderDate(payment?.date_approved);
     const issuedAt = absoluteProviderDate(response.created_date);
     const method =
@@ -453,5 +470,4 @@ export class MercadoPagoGatewayProvider implements PaymentGatewayProvider {
       ? String(value)
       : fallback;
   }
-
 }

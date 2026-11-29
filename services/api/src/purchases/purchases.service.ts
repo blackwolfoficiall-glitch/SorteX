@@ -27,7 +27,10 @@ import { ReservationExpirationService } from './reservation-expiration.service';
 import { CrmSyncService } from '../crm/crm-sync.service';
 import { reservationPricing } from './reservation-pricing';
 import { releaseUnusedCouponCapacity } from './coupon-release';
-import { isSerializationConflict, serializationBackoff } from '../common/serialization-conflict';
+import {
+  isSerializationConflict,
+  serializationBackoff,
+} from '../common/serialization-conflict';
 import { MIN_PAYMENT_RESERVATION_SECONDS } from '../payments/pix-expiry-policy';
 import { serializableReservationTransition } from './reservation-transaction';
 import {
@@ -41,7 +44,8 @@ const activeStatuses: PurchaseStatus[] = [
 ];
 const reservationSeconds = Math.max(
   MIN_PAYMENT_RESERVATION_SECONDS,
-  Number(process.env.RESERVATION_TTL_SECONDS) || MIN_PAYMENT_RESERVATION_SECONDS,
+  Number(process.env.RESERVATION_TTL_SECONDS) ||
+    MIN_PAYMENT_RESERVATION_SECONDS,
 );
 
 const purchaseInclude = {
@@ -735,7 +739,8 @@ export class PurchasesService {
   private isConcurrencyError(error: unknown) {
     return (
       isSerializationConflict(error) ||
-      (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')
+      (error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002')
     );
   }
 

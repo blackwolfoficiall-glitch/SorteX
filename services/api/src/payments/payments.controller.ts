@@ -1,4 +1,12 @@
-import { Body, Controller, Get, GoneException, Param, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  GoneException,
+  Param,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -87,7 +95,9 @@ export class PaymentsController {
   }
 
   private retiredFinancialAction(): never {
-    throw new GoneException('Esta ação não é feita pela SorteX. Pagamentos e reembolsos são tratados diretamente com o organizador e o gateway de pagamento.');
+    throw new GoneException(
+      'Esta ação não é feita pela SorteX. Pagamentos e reembolsos são tratados diretamente com o organizador e o gateway de pagamento.',
+    );
   }
 
   @Get(':id')

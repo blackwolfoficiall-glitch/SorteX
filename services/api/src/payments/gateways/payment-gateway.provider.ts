@@ -71,7 +71,10 @@ export interface PaymentGatewayProvider {
     input: CreateCardGatewayPaymentInput,
   ): Promise<GatewayPaymentResult>;
   getPaymentStatus(providerPaymentId: string): Promise<GatewayPaymentResult>;
-  findPaymentByReference?(reference: string, createdAt: Date): Promise<GatewayPaymentResult | undefined>;
+  findPaymentByReference?(
+    reference: string,
+    createdAt: Date,
+  ): Promise<GatewayPaymentResult | undefined>;
   validateWebhook(context: GatewayWebhookContext): void;
   parseWebhookEvent(context: GatewayWebhookContext): GatewayWebhookEvent;
 }

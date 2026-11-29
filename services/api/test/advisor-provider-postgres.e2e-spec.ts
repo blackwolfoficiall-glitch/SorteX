@@ -1,3 +1,5 @@
+import { readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { hash } from 'bcrypt';
@@ -151,12 +153,15 @@ isolated(
       WHERE "finished_at" IS NOT NULL AND "rolled_back_at" IS NULL
     `;
       if (
-        count.count !== 23 ||
+        count.count !==
+          readdirSync(resolve(__dirname, '../prisma/migrations'), {
+            withFileTypes: true,
+          }).filter((entry) => entry.isDirectory()).length ||
         (await prisma.user.count()) !== 0 ||
         (await today()).length !== 0
       )
         throw new Error(
-          'Requires an empty disposable database with the exact 23 QA migrations.',
+          'Requires an empty disposable database with the complete migrations for this revision.',
         );
       password = randomBytes(18).toString('hex');
       scopes = [];
