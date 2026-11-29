@@ -1,77 +1,47 @@
-import { LedgerStatus, Prisma } from '@prisma/client';
+import type { PrismaService } from '../prisma/prisma.service';
 import { BalanceAvailabilityService } from './balance-availability.service';
 
-describe('BalanceAvailabilityService', () => {
-  it('libera saldo pendente uma única vez', async () => {
-    const entry = {
-      id: 'e1',
-      accountId: 'a1',
-      campaignId: 'c1',
-      amount: new Prisma.Decimal(50),
-      status: LedgerStatus.PENDING,
-    };
-    const tx: any = {
-      ledgerEntry: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      financialAccount: {
-        findUniqueOrThrow: jest
-          .fn()
-          .mockResolvedValue({ pendingBalance: new Prisma.Decimal(50) }),
-        update: jest.fn(),
+describe('BalanceAvailabilityService historical release is disabled', () => {
+  const account = { pendingBalance: 50, availableBalance: 8 };
+  const entry = {
+    amount: 50,
+    status: 'PENDING',
+    availableAt: new Date('2020-01-01T00:00:00Z'),
+  };
+  const notAccessed = () =>
+    new Proxy(
+      {},
+      {
+        get: jest.fn(() => {
+          throw new Error('The retired routine must not access persistence.');
+        }),
       },
-      campaignFinancialSummary: { updateMany: jest.fn() },
-      auditLog: { create: jest.fn() },
-    };
-    const prisma: any = {
-      ledgerEntry: { findMany: jest.fn().mockResolvedValue([entry]) },
-      $transaction: jest.fn((callback: any) => callback(tx)),
-    };
-    const result = await new BalanceAvailabilityService(prisma).releaseDue(
-      'a1',
-    );
-    expect(result.released).toBe(1);
-    expect(tx.financialAccount.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: {
-          pendingBalance: { decrement: entry.amount },
-          availableBalance: { increment: entry.amount },
-        },
-      }),
-    );
+    ) as PrismaService;
+
+  it('keeps a matured historical entry and both balances unchanged', async () => {
+    const before = structuredClone({ account, entry });
+    await expect(
+      new BalanceAvailabilityService(notAccessed()).releaseDue('account-1'),
+    ).resolves.toEqual({ released: 0 });
+    expect({ account, entry }).toEqual(before);
   });
-  it('ignora lançamento já processado por concorrência', async () => {
-    const tx: any = {
-      ledgerEntry: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
-    };
-    const prisma: any = {
-      ledgerEntry: {
-        findMany: jest
-          .fn()
-          .mockResolvedValue([
-            { id: 'e1', accountId: 'a1', amount: new Prisma.Decimal(10) },
-          ]),
-      },
-      $transaction: jest.fn((callback: any) => callback(tx)),
-    };
-    expect(await new BalanceAvailabilityService(prisma).releaseDue()).toEqual({
-      released: 0,
-    });
+
+  it('remains inert under repeat and concurrent job invocation', async () => {
+    const service = new BalanceAvailabilityService(notAccessed());
+    expect(
+      await Promise.all([
+        service.releaseDue(),
+        service.releaseDue('account-1'),
+      ]),
+    ).toEqual([{ released: 0 }, { released: 0 }]);
   });
-  it('recusa inconsistência que deixaria pendente negativo', async () => {
-    const entry = { id: 'e1', accountId: 'a1', amount: new Prisma.Decimal(50) };
-    const tx: any = {
-      ledgerEntry: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      financialAccount: {
-        findUniqueOrThrow: jest
-          .fn()
-          .mockResolvedValue({ pendingBalance: new Prisma.Decimal(5) }),
-      },
-    };
-    const prisma: any = {
-      ledgerEntry: { findMany: jest.fn().mockResolvedValue([entry]) },
-      $transaction: jest.fn((callback: any) => callback(tx)),
-    };
+
+  it('never attempts a write or BALANCE_RELEASED audit, even without account scope', async () => {
+    const transaction = jest.fn();
+    const prisma = { $transaction: transaction } as unknown as PrismaService;
     await expect(
       new BalanceAvailabilityService(prisma).releaseDue(),
-    ).rejects.toThrow('Saldo pendente inconsistente');
+    ).resolves.toEqual({ released: 0 });
+    expect(transaction).not.toHaveBeenCalled();
   });
 });

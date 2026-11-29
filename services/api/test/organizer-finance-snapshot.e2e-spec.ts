@@ -1,3 +1,5 @@
+import { BalanceAvailabilityService } from '../src/finance/balance-availability.service';
+import { AffiliateCommissionService } from '../src/affiliates/affiliate-commission.service';
 import type { INestApplication } from '@nestjs/common';
 import { LedgerStatus, UserRole } from '@prisma/client';
 import { hash } from 'bcrypt';
@@ -569,5 +571,133 @@ isolated(
         expect(await prisma!.payoutRequest.count()).toBe(0);
       },
     );
+
+    it('executes both retired maturity routines without changing historically eligible entries or audits', async () => {
+      const owner = await account(UserRole.ORGANIZER);
+      const buyer = await account(UserRole.BUYER);
+      const a = await prisma!.financialAccount.create({
+        data: {
+          ownerType: 'ORGANIZER',
+          ownerId: owner.id,
+          availableBalance: 8,
+          pendingBalance: 20,
+        },
+      });
+      const campaign = await prisma!.campaign.create({
+        data: {
+          organizerId: owner.id,
+          title: 'Synthetic historical ledger',
+          slug: randomUUID(),
+          totalNumbers: 10,
+          numberPrice: 20,
+        },
+      });
+      const entry = await prisma!.ledgerEntry.create({
+        data: {
+          accountId: a.id,
+          campaignId: campaign.id,
+          type: 'ORGANIZER_NET_REVENUE',
+          direction: 'CREDIT',
+          status: 'PENDING',
+          amount: 20,
+          balanceBefore: 8,
+          balanceAfter: 8,
+          availableAt: new Date('2020-01-01T00:00:00Z'),
+          description: 'Synthetic legacy historical entry',
+          reference: 'legacy-' + randomUUID(),
+        },
+      });
+      const purchase = await prisma!.purchase.create({
+        data: {
+          buyerId: buyer.id,
+          campaignId: campaign.id,
+          quantity: 1,
+          selectionMode: 'MANUAL',
+          unitPrice: 20,
+          subtotal: 20,
+          discount: 0,
+          total: 20,
+          status: 'PAID',
+          expiresAt: new Date('2020-01-01T00:00:00Z'),
+        },
+      });
+      const program = await prisma!.affiliateProgram.create({
+        data: {
+          organizerId: owner.id,
+          name: 'Synthetic historical program',
+          commissionType: 'FIXED',
+        },
+      });
+      const affiliate = await prisma!.affiliate.create({
+        data: {
+          organizerId: owner.id,
+          programId: program.id,
+          name: 'Synthetic affiliate',
+          email: 'legacy-' + randomUUID() + '@example.test',
+          referralCode: randomUUID(),
+          slug: randomUUID(),
+        },
+      });
+      const created = await prisma!.affiliateConversion.create({
+        data: {
+          affiliateId: affiliate.id,
+          programId: program.id,
+          campaignId: campaign.id,
+          purchaseId: purchase.id,
+          buyerId: buyer.id,
+          grossAmount: 20,
+          eligibleAmount: 20,
+          commissionAmount: 2,
+          status: 'APPROVED',
+        },
+      });
+      const commission = await prisma!.affiliateCommission.create({
+        data: {
+          affiliateId: affiliate.id,
+          conversionId: created.id,
+          amount: 2,
+          status: 'APPROVED',
+          availableAt: new Date('2020-01-01T00:00:00Z'),
+        },
+      });
+      const auditsBefore = await prisma!.auditLog.count();
+      const beforeSummary = await prisma!.campaignFinancialSummary.findUnique({
+        where: { campaignId: campaign.id },
+      });
+      const availability = app!.get(BalanceAvailabilityService);
+      const affiliateAvailability = app!.get(AffiliateCommissionService);
+      await expect(availability.releaseDue()).resolves.toEqual({ released: 0 });
+      await expect(availability.releaseDue(a.id)).resolves.toEqual({
+        released: 0,
+      });
+      await expect(
+        prisma!.$transaction((tx) => affiliateAvailability.releaseDue(tx)),
+      ).resolves.toEqual({ released: 0 });
+      expect(await prisma!.auditLog.count()).toBe(auditsBefore);
+      expect(
+        await prisma!.auditLog.count({ where: { action: 'BALANCE_RELEASED' } }),
+      ).toBe(0);
+      expect(
+        await prisma!.ledgerEntry.findUnique({ where: { id: entry.id } }),
+      ).toEqual(entry);
+      expect(
+        await prisma!.financialAccount.findUnique({ where: { id: a.id } }),
+      ).toEqual(a);
+      expect(
+        await prisma!.campaignFinancialSummary.findUnique({
+          where: { campaignId: campaign.id },
+        }),
+      ).toEqual(beforeSummary);
+      expect(
+        await prisma!.affiliateCommission.findUnique({
+          where: { id: commission.id },
+        }),
+      ).toEqual(commission);
+      expect(
+        await prisma!.affiliateConversion.findUnique({
+          where: { id: created.id },
+        }),
+      ).toEqual(created);
+    });
   },
 );

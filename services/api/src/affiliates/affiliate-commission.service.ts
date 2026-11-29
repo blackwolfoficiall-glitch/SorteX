@@ -166,27 +166,8 @@ export class AffiliateCommissionService {
     });
     return { duplicate: false };
   }
-  async releaseDue(tx: Prisma.TransactionClient | any) {
-    const due = await tx.affiliateCommission.findMany({
-      where: {
-        status: AffiliateConversionStatus.APPROVED,
-        availableAt: { lte: new Date() },
-      },
-      select: { id: true, conversionId: true },
-    });
-    if (!due.length) return { released: 0 };
-    await tx.affiliateCommission.updateMany({
-      where: { id: { in: due.map((item: { id: string }) => item.id) } },
-      data: { status: AffiliateConversionStatus.AVAILABLE },
-    });
-    await tx.affiliateConversion.updateMany({
-      where: {
-        id: {
-          in: due.map((item: { conversionId: string }) => item.conversionId),
-        },
-      },
-      data: { status: AffiliateConversionStatus.AVAILABLE },
-    });
-    return { released: due.length };
+  // Compatibility with old periodic callers; do not promote ledger status.
+  async releaseDue(_tx: Prisma.TransactionClient) {
+    return { released: 0 };
   }
 }

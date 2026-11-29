@@ -1,3 +1,4 @@
+import { organizerLedgerStatuses } from '../../../../packages/contracts/src/organizer-ledger';
 import { ApiError, type SortexClient } from "../api/client";
 
 export const statementPageSize = 15;
@@ -17,14 +18,7 @@ export const ledgerTypes = {
   CAMPAIGN_FEE_WAIVER: "Isenção de taxa registrada",
   PLATFORM_REVENUE: "Receita da plataforma registrada",
 } as const;
-export const ledgerStatuses = {
-  PENDING: "Pendente",
-  AVAILABLE: "Registrado",
-  BLOCKED: "Bloqueado no histórico",
-  COMPLETED: "Registrado como concluído",
-  CANCELLED: "Cancelado",
-  REVERSED: "Revertido",
-} as const;
+export const ledgerStatuses = organizerLedgerStatuses;
 
 export const isHistoricalCustodyEntry = (type: string): boolean =>
   type.startsWith("PAYOUT_") || type === "MANUAL_ADJUSTMENT";

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { loadOrganizerFinanceDashboard } from "@/lib/finance/load-organizer-finance-dashboard";
+import { organizerLedgerStatusLabel } from '../../../../../packages/contracts/src/organizer-ledger';
 import PremiumScope from "@/components/premium/PremiumScope";
 import {
   Area,
@@ -75,6 +76,20 @@ const dateTime = new Intl.DateTimeFormat("pt-BR", {
   dateStyle: "short",
   timeStyle: "short",
 });
+const legacyEntryNames: Record<string, string> = {
+  GROSS_SALE: 'Venda bruta registrada',
+  PLATFORM_FEE: 'Taxa SorteX registrada',
+  GATEWAY_FEE: 'Taxa de processamento registrada',
+  ORGANIZER_NET_REVENUE: 'Valor líquido estimado da venda',
+  REFUND: 'Estorno informado',
+  CHARGEBACK: 'Contestação registrada',
+  BONUS: 'Bônus registrado',
+  MONTHLY_PLAN_FEE: 'Taxa de plano registrada',
+  CAMPAIGN_FEE_WAIVER: 'Isenção de taxa registrada',
+  PLATFORM_REVENUE: 'Receita da plataforma registrada',
+};
+const entryLabel = (type: string) =>
+  Object.hasOwn(legacyEntryNames, type) ? legacyEntryNames[type] : 'Lançamento registrado';
 const card = "sx-premium-surface sx-finance-panel";
 
 export default function FinanceDashboard() {
@@ -188,10 +203,10 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
   function exportExcel() {
     const rows = filteredEntries.map((entry) => [
       dateTime.format(new Date(entry.createdAt)),
-      entry.description,
+      entryLabel(entry.type),
       entry.campaign?.title ?? "",
       entry.direction === "CREDIT" ? "Receita" : "Despesa",
-      entry.status,
+      organizerLedgerStatusLabel(entry.status),
       entry.amount.toFixed(2).replace(".", ","),
     ]);
     const note = partial
@@ -344,9 +359,9 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
                 <li key={entry.id}>
                   <span className="sx-finance-entry-icon" data-tone={credit ? "positive" : "negative"}><Icon size={19} aria-hidden="true" /></span>
                   <div className="sx-finance-entry-description">
-                    <strong>{entry.description}</strong>
+                    <strong>{entryLabel(entry.type)}</strong>
                     <p className="sx-premium-muted">{entry.campaign?.title && <>{entry.campaign.title} · </>}<time dateTime={entry.createdAt}>{dateTime.format(date)}</time></p>
-                    <p className="sx-premium-muted">{entry.status}</p>
+                    <p className="sx-premium-muted">{organizerLedgerStatusLabel(entry.status)}</p>
                   </div>
                   <strong className="sx-finance-entry-value" data-tone={credit ? "positive" : "negative"}>
                     <span className="sr-only">{credit ? "Crédito" : "Débito"} </span>

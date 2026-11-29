@@ -63,4 +63,14 @@ describe('AffiliateCommissionService', () => {
         10,
       ),
     ).toThrow());
+  it('runs the retired maturity job without reading, changing, or auditing commissions', async () => {
+    const get = jest.fn(() => {
+      throw new Error('Unexpected read or write');
+    });
+    const transaction = new Proxy({}, { get });
+    await expect(service.releaseDue(transaction as never)).resolves.toEqual({
+      released: 0,
+    });
+    expect(get).not.toHaveBeenCalled();
+  });
 });

@@ -88,7 +88,7 @@ test("statement reflects ledger direction and internal statuses, and rejects con
     ledgerTypes.PAYOUT_COMPLETED,
     "Registro histórico",
   );
-  assert.equal(ledgerStatuses.AVAILABLE, "Registrado");
+  assert.equal(ledgerStatuses.AVAILABLE, "Registrado no histórico");
   for (const data of [
     [{ ...row, amount: "-5.60" }],
     [{ ...row, type: "EXTERNAL_SPLIT" }],
@@ -287,4 +287,13 @@ test("Financeiro apresenta vendas e taxas sem incentivar saque ou apagar histór
   assert.match(finance, /Extrato interno/);
   assert.match(ledger, /PAYOUT_COMPLETED:/);
   assert.match(ledger, /PAYOUT_CANCELLED:/);
+});
+
+
+test('Lançamento contábil pendente é apenas registro histórico no app', () => {
+  const web = readFileSync(new URL('../../web/components/dashboard/finance/FinanceDashboard.tsx', import.meta.url), 'utf8');
+  const shared = readFileSync(new URL('../../../packages/contracts/src/organizer-ledger.ts', import.meta.url), 'utf8');
+  assert.match(shared, /PENDING: 'Registrado no histórico'/);
+  assert.match(web, /organizerLedgerStatusLabel\(entry.status\)/);
+  assert.doesNotMatch(web, /\{entry\.description\}|\{entry\.status\}|\bbalance\.(available|blocked|pending)\b|pendente de libera/i);
 });
