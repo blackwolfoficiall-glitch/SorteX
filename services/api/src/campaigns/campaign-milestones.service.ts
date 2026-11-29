@@ -1,4 +1,9 @@
 import {
+  lockLottery,
+  trustedLottery,
+  trustedLotteryFilter,
+} from '../draws/lottery-review-proof';
+import {
   assertCampaignOperable,
   lockCampaignOperation,
 } from '../common/campaign-operational-lock';
@@ -10,7 +15,6 @@ import {
 } from '@nestjs/common';
 import {
   CampaignMilestoneStatus,
-  LotteryDrawStatus,
   LotterySourceType,
   Prisma,
   TicketStatus,
@@ -320,7 +324,7 @@ export class CampaignMilestonesService {
     const lottery = await this.prisma.lotteryDraw.findFirst({
       where: {
         provider: 'LOTERIA_FEDERAL',
-        status: { in: [LotteryDrawStatus.VERIFIED, LotteryDrawStatus.LOCKED] },
+        AND: [await trustedLotteryFilter(this.prisma)],
         OR: [
           {
             // The official CAIXA import stores the civil day as midnight UTC,
@@ -387,6 +391,26 @@ export class CampaignMilestonesService {
       assertCampaignOperable(
         await lockCampaignOperation(tx, milestone.campaignId),
       );
+      await lockLottery(tx, lottery.id);
+      const stillTrusted = await trustedLottery(tx, lottery.id);
+      if (
+        stillTrusted.updatedAt.getTime() !== lottery.updatedAt.getTime() ||
+        [1, 2, 3, 4, 5].some((i) => {
+          const prize = (
+            [
+              'firstPrize',
+              'secondPrize',
+              'thirdPrize',
+              'fourthPrize',
+              'fifthPrize',
+            ] as const
+          )[i - 1];
+          return lottery[prize] !== stillTrusted[prize];
+        })
+      )
+        throw new BadRequestException(
+          'O resultado da extração mudou. Refaça a apuração da meta.',
+        );
       const updated = await tx.campaignMilestonePrize.update({
         where: {
           id,

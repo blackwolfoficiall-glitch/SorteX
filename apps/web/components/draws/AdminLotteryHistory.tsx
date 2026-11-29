@@ -74,7 +74,8 @@ export default function AdminLotteryHistory({
             </h1>
             <p className={styles.muted}>
               Cadastro manual ou importação da CAIXA, com revisão
-              administrativa.
+              administrativa. Quem cadastra ou edita manualmente não pode
+              aprovar o resultado.
             </p>
           </div>
         </header>
@@ -150,6 +151,13 @@ export default function AdminLotteryHistory({
                       </summary>
                       <pre>{JSON.stringify(item, null, 2)}</pre>
                     </details>
+                    {item.manualReviewConfirmed === false &&
+                      (status === "VERIFIED" || status === "LOCKED") && (
+                        <p className={styles.muted}>
+                          Registro histórico sem revisão independente comprovada.
+                          Não será usado em novas apurações.
+                        </p>
+                      )}
                     <div className={styles.review}>{renderReview(item)}</div>
                   </li>
                 );
