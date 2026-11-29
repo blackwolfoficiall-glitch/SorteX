@@ -393,7 +393,7 @@ isolated(
 
     const withWeb = web ? it : it.skip;
     withWeb(
-      'shows one released internal credit in the first Web statement and later native refresh',
+      'keeps the legacy ledger read-only across Web and native refresh',
       async () => {
         const owner = await account(UserRole.ORGANIZER);
         const other = await account(UserRole.ORGANIZER);
@@ -516,32 +516,22 @@ isolated(
         expect(startedBeforeOverview).toEqual([overviewPath]);
         expect(requests).toEqual([overviewPath, statementPath, campaignsPath]);
         expect(dashboard?.statement.data).toMatchObject([
-          { id: own.due.id, status: LedgerStatus.AVAILABLE },
+          { id: own.due.id, status: LedgerStatus.PENDING },
         ]);
         expect(dashboard?.campaigns).toEqual([]);
         const website = dashboard!.overview;
         expect(website.account.id).toBe(own.account.id);
         expect(website.balance).toMatchObject({
-          available: 18,
-          pending: 0,
+          available: 8,
+          pending: 10,
           blocked: 2,
           platformFees: 1.29,
           gatewayFees: 0.71,
         });
 
         const after = await loadOrganizerFinance(native, ownSession, 1);
-        expect(after).toEqual({
-          kind: 'ok',
-          balance: { ...before.balance, available: '18.00', pending: '0.00' },
-          statement: {
-            ...before.statement,
-            data: before.statement.data.map((row) => ({
-              ...row,
-              status: LedgerStatus.AVAILABLE,
-            })),
-          },
-        });
-        // Repeat the visit and the native refresh: no double release or audit.
+        expect(after).toEqual(before);
+        // Repeated read visits must not release internal credits or write audit.
         expect((await loadWebDashboard())?.overview.balance).toEqual(
           website.balance,
         );
@@ -554,13 +544,17 @@ isolated(
         const audits = await prisma!.auditLog.findMany({
           where: { action: 'BALANCE_RELEASED' },
         });
-        expect(audits).toHaveLength(1);
-        expect(audits[0]).toMatchObject({
-          entityId: own.due.id,
-          entityType: 'LedgerEntry',
-          metadata: { actor: 'SYSTEM_BALANCE_RELEASE' },
-          newData: { accountId: own.account.id },
-        });
+        expect(audits).toHaveLength(0);
+        expect(
+          await prisma!.ledgerEntry.findUnique({
+            where: { id: own.due.id },
+          }),
+        ).toEqual(own.due);
+        expect(
+          await prisma!.financialAccount.findUnique({
+            where: { id: own.account.id },
+          }),
+        ).toEqual(own.account);
         expect(
           await prisma!.ledgerEntry.findUnique({
             where: { id: foreign.due.id },
