@@ -5,12 +5,12 @@ export const ledgerTypes = {
   GROSS_SALE: "Venda bruta registrada",
   PLATFORM_FEE: "Taxa SorteX",
   GATEWAY_FEE: "Taxa de processamento registrada",
-  ORGANIZER_NET_REVENUE: "Receita líquida lançada",
-  REFUND: "Estorno registrado",
+  ORGANIZER_NET_REVENUE: "Valor líquido estimado da venda",
+  REFUND: "Estorno informado",
   CHARGEBACK: "Contestação registrada",
-  PAYOUT_REQUEST: "Solicitação de saque registrada",
-  PAYOUT_COMPLETED: "Baixa interna da solicitação de saque",
-  PAYOUT_CANCELLED: "Cancelamento interno da solicitação de saque",
+  PAYOUT_REQUEST: "Registro histórico",
+  PAYOUT_COMPLETED: "Registro histórico",
+  PAYOUT_CANCELLED: "Registro histórico",
   MANUAL_ADJUSTMENT: "Ajuste interno",
   BONUS: "Bônus registrado",
   MONTHLY_PLAN_FEE: "Taxa de plano registrada",
@@ -19,12 +19,15 @@ export const ledgerTypes = {
 } as const;
 export const ledgerStatuses = {
   PENDING: "Pendente",
-  AVAILABLE: "Disponível no saldo interno",
-  BLOCKED: "Bloqueado no saldo interno",
+  AVAILABLE: "Registrado",
+  BLOCKED: "Bloqueado no histórico",
   COMPLETED: "Registrado como concluído",
   CANCELLED: "Cancelado",
   REVERSED: "Revertido",
 } as const;
+
+export const isHistoricalCustodyEntry = (type: string): boolean =>
+  type.startsWith("PAYOUT_") || type === "MANUAL_ADJUSTMENT";
 
 export type FinanceBalance = {
   currency: "BRL";

@@ -1,3 +1,4 @@
+import { legacyFinancialActionUnavailable } from '../finance/legacy-financial-action';
 import {
   Body,
   Controller,
@@ -9,7 +10,6 @@ import {
   Req,
 } from '@nestjs/common';
 import {
-  AffiliateConversionStatus,
   AffiliateProgramStatus,
   AffiliateStatus,
   UserRole,
@@ -22,7 +22,6 @@ import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { AffiliatesService } from './affiliates.service';
 import {
   AcceptAffiliateInviteDto,
-  AffiliatePayoutDto,
   CreateAffiliateLinkDto,
   CreateAffiliateProgramDto,
   InviteAffiliateDto,
@@ -85,24 +84,13 @@ export class AffiliatesController {
   }
   @Post('affiliates/organizer/commissions/:id/release')
   @Roles(UserRole.ORGANIZER)
-  releaseCommission(
-    @CurrentUser() u: AuthenticatedUser,
-    @Param('id') id: string,
-  ) {
-    return this.service.setCommissionStatus(
-      u,
-      id,
-      AffiliateConversionStatus.AVAILABLE,
-    );
+  releaseCommission() {
+    return legacyFinancialActionUnavailable();
   }
   @Post('affiliates/organizer/commissions/:id/pay')
   @Roles(UserRole.ORGANIZER)
-  payCommission(@CurrentUser() u: AuthenticatedUser, @Param('id') id: string) {
-    return this.service.setCommissionStatus(
-      u,
-      id,
-      AffiliateConversionStatus.PAID,
-    );
+  payCommission() {
+    return legacyFinancialActionUnavailable();
   }
   @Post('affiliates/invite') @Roles(UserRole.ORGANIZER) invite(
     @CurrentUser() u: AuthenticatedUser,
@@ -186,11 +174,9 @@ export class AffiliatesController {
   commissions(@CurrentUser() u: AuthenticatedUser) {
     return this.service.commissions(u);
   }
-  @Post('affiliate/payouts') @Roles(UserRole.BUYER, UserRole.ORGANIZER) payout(
-    @CurrentUser() u: AuthenticatedUser,
-    @Body() d: AffiliatePayoutDto,
-  ) {
-    return this.service.payout(u, d);
+  @Post('affiliate/payouts') @Roles(UserRole.BUYER, UserRole.ORGANIZER)
+  payout() {
+    return legacyFinancialActionUnavailable();
   }
   @Get('affiliate-materials')
   @Roles(UserRole.BUYER, UserRole.ORGANIZER)

@@ -1,5 +1,5 @@
+import { legacyFinancialActionUnavailable } from './legacy-financial-action';
 import {
-  Body,
   Controller,
   Get,
   Header,
@@ -9,8 +9,6 @@ import {
 } from '@nestjs/common';
 import {
   AdminPermission,
-  FinancialAccountStatus,
-  PayoutStatus,
   UserRole,
 } from '@prisma/client';
 import { AdminPermissions } from '../auth/decorators/admin-permissions.decorator';
@@ -18,13 +16,10 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import {
-  CreateAdjustmentDto,
-  CreatePayoutDto,
   FinanceSnapshotQueryDto,
   AdminAccountQueryDto,
   AdminPayoutQueryDto,
   AdminSubscriptionQueryDto,
-  RejectPayoutDto,
   ReportQueryDto,
   StatementQueryDto,
 } from './dto/finance.dto';
@@ -80,17 +75,13 @@ export class FinanceController {
   ) {
     return this.finance.payout(user, id);
   }
-  @Post('payouts') request(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: CreatePayoutDto,
-  ) {
-    return this.finance.requestPayout(user, dto);
+  @Post('payouts')
+  request() {
+    return legacyFinancialActionUnavailable();
   }
-  @Post('payouts/:id/cancel') cancel(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
-  ) {
-    return this.finance.cancelPayout(user, id);
+  @Post('payouts/:id/cancel')
+  cancel() {
+    return legacyFinancialActionUnavailable();
   }
   @Get('reports') reports(
     @CurrentUser() user: AuthenticatedUser,
@@ -131,31 +122,13 @@ export class AdminFinanceController {
   }
   @Post('accounts/:id/block')
   @AdminPermissions(AdminPermission.FINANCE_WRITE)
-  blockAccount(
-    @Param('id') id: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: RejectPayoutDto,
-  ) {
-    return this.finance.changeAccountStatus(
-      id,
-      FinancialAccountStatus.BLOCKED,
-      dto.reason,
-      user,
-    );
+  blockAccount() {
+    return legacyFinancialActionUnavailable();
   }
   @Post('accounts/:id/unblock')
   @AdminPermissions(AdminPermission.FINANCE_WRITE)
-  unblockAccount(
-    @Param('id') id: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: RejectPayoutDto,
-  ) {
-    return this.finance.changeAccountStatus(
-      id,
-      FinancialAccountStatus.ACTIVE,
-      dto.reason,
-      user,
-    );
+  unblockAccount() {
+    return legacyFinancialActionUnavailable();
   }
   @Get('payouts') payouts(@Query() q: AdminPayoutQueryDto) {
     return this.finance.adminPayouts(q);
@@ -165,67 +138,28 @@ export class AdminFinanceController {
   }
   @Post('payouts/:id/approve')
   @AdminPermissions(AdminPermission.PAYOUTS_REVIEW)
-  approve(
-    @Param('id') id: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: RejectPayoutDto,
-  ) {
-    return this.finance.transitionPayout(
-      id,
-      user,
-      PayoutStatus.APPROVED,
-      dto.reason,
-    );
+  approve() {
+    return legacyFinancialActionUnavailable();
   }
   @Post('payouts/:id/reject')
   @AdminPermissions(AdminPermission.PAYOUTS_REVIEW)
-  reject(
-    @Param('id') id: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: RejectPayoutDto,
-  ) {
-    return this.finance.transitionPayout(
-      id,
-      user,
-      PayoutStatus.REJECTED,
-      dto.reason,
-    );
+  reject() {
+    return legacyFinancialActionUnavailable();
   }
   @Post('payouts/:id/mark-processing')
   @AdminPermissions(AdminPermission.PAYOUTS_REVIEW)
-  processing(
-    @Param('id') id: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: RejectPayoutDto,
-  ) {
-    return this.finance.transitionPayout(
-      id,
-      user,
-      PayoutStatus.PROCESSING,
-      dto.reason,
-    );
+  processing() {
+    return legacyFinancialActionUnavailable();
   }
   @Post('payouts/:id/mark-completed')
   @AdminPermissions(AdminPermission.PAYOUTS_REVIEW)
-  completed(
-    @Param('id') id: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: RejectPayoutDto,
-  ) {
-    return this.finance.transitionPayout(
-      id,
-      user,
-      PayoutStatus.COMPLETED,
-      dto.reason,
-    );
+  completed() {
+    return legacyFinancialActionUnavailable();
   }
   @Post('adjustments')
   @AdminPermissions(AdminPermission.FINANCE_WRITE)
-  adjustment(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: CreateAdjustmentDto,
-  ) {
-    return this.finance.adjustment(user, dto);
+  adjustment() {
+    return legacyFinancialActionUnavailable();
   }
   @Get('adjustments') adjustments(@Query() q: StatementQueryDto) {
     return this.finance.adjustments(q);

@@ -173,7 +173,7 @@ function OrderContent({ order }: { order: Order }) {
             <Line label="Desconto" value={formatMoney(order.discount)} />
             <Line label="Total do pedido" value={formatMoney(order.total)} strong />
           </dl>
-          <p className={styles.muted}>Total do pedido não é saldo disponível.</p>
+          <p className={styles.muted}>Consulte o recebimento do pedido diretamente no seu gateway.</p>
         </Card>
       </div>
 

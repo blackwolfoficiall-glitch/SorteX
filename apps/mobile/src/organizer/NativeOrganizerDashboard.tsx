@@ -256,7 +256,6 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
           <QuickAction title="Criar" icon="plus" onPress={actions.onCreate} />
           <QuickAction title="Sortear" icon="trophy" unavailableReason={drawReason} />
           <QuickAction title="Divulgar" icon="link" onPress={actions.onShare} />
-          <QuickAction title="Sacar" icon="wallet" unavailableReason="Saques não estão disponíveis no app. Consulte o Financeiro." />
         </View>
       </View>
       <View style={[styles.copilot, { backgroundColor: t.deep }]}>

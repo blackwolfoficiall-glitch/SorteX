@@ -1,7 +1,7 @@
+import { legacyFinancialActionUnavailable } from '../finance/legacy-financial-action';
 import { Controller, Get, Param, Post, Body } from '@nestjs/common';
 import {
   AffiliateConversionStatus,
-  AffiliatePayoutStatus,
   AffiliateStatus,
   AdminPermission,
   UserRole,
@@ -94,34 +94,7 @@ export class AffiliateAdminController {
   }
   @Post('affiliate-payouts/:id/review')
   @AdminPermissions(AdminPermission.PAYOUTS_REVIEW)
-  async review(
-    @CurrentUser() u: AuthenticatedUser,
-    @Param('id') id: string,
-    @Body() b: { status: AffiliatePayoutStatus; reason: string },
-  ) {
-    if (b.status === AffiliatePayoutStatus.COMPLETED)
-      throw new Error('Pagamento real fora do escopo.');
-    const row = await this.prisma.affiliatePayoutRequest.update({
-      where: { id },
-      data: {
-        status: b.status,
-        reviewedAt: new Date(),
-        rejectedAt:
-          b.status === AffiliatePayoutStatus.REJECTED ? new Date() : undefined,
-        rejectionReason: b.reason,
-      },
-    });
-    await this.prisma.auditLog.create({
-      data: {
-        entityType: 'AffiliatePayoutRequest',
-        entityId: id,
-        action: 'ADMIN_AFFILIATE_PAYOUT_REVIEWED',
-        actorUserId: u.id,
-        actorRole: u.role,
-        newData: { status: b.status },
-        metadata: { reason: b.reason },
-      },
-    });
-    return row;
+  review() {
+    return legacyFinancialActionUnavailable();
   }
 }

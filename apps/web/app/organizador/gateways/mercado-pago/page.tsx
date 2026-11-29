@@ -31,7 +31,7 @@ export default function MercadoPagoPage() {
             </li>
             <li className="flex items-center gap-3">
               <ShieldCheck aria-hidden="true" className="text-violet-700" /> Sem
-              recebimento, split ou saque real
+              liquidação na sua conta do gateway. A SorteX hospeda a campanha. O participante paga ao organizador pelo gateway
             </li>
           </ul>
 

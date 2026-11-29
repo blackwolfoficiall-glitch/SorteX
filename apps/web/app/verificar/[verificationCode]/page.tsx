@@ -132,7 +132,7 @@ function ProofSummary({ proof }: { proof: PublicProof }) {
       <div className="mt-6 rounded-2xl bg-black/30 p-5">
         <h2 className="font-bold text-emerald-300">Apuração confirmada</h2>
         <p className="mt-2 text-sm text-violet-100">
-          Este registro confirma o resultado do sorteio. Não comprova pagamento ou repasse do prêmio.
+          Este registro confirma o resultado do sorteio. Não comprova a entrega do prêmio pelo organizador.
         </p>
         <dl className="mt-5 grid gap-4 sm:grid-cols-2">
           <Fact label="Número ganhador">

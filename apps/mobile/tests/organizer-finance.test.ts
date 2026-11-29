@@ -86,9 +86,9 @@ test("statement reflects ledger direction and internal statuses, and rejects con
   );
   assert.equal(
     ledgerTypes.PAYOUT_COMPLETED,
-    "Baixa interna da solicitação de saque",
+    "Registro histórico",
   );
-  assert.equal(ledgerStatuses.AVAILABLE, "Disponível no saldo interno");
+  assert.equal(ledgerStatuses.AVAILABLE, "Registrado");
   for (const data of [
     [{ ...row, amount: "-5.60" }],
     [{ ...row, type: "EXTERNAL_SPLIT" }],
@@ -269,7 +269,7 @@ test("finance pagination distinguishes an empty first page and a page that disap
   });
 });
 
-test("Sacar é somente uma explicação e não remove Financeiro ou histórico", () => {
+test("Financeiro apresenta vendas e taxas sem incentivar saque ou apagar histórico", () => {
   const read = (pathname: string) => readFileSync(new URL(pathname, import.meta.url), "utf8");
   const dashboard = read("../src/organizer/NativeOrganizerDashboard.tsx");
   const app = read("../App.tsx");
@@ -280,14 +280,11 @@ test("Sacar é somente uma explicação e não remove Financeiro ou histórico",
   assert.match(navigation, /title: "Financeiro", icon: "📊", route: "OrganizerFinance"/);
   assert.match(app, /onFinance=\{\(\) => navigation.navigate\("OrganizerFinance"\)\}/);
   assert.doesNotMatch(dashboard + app + navigation, /onPayout|title:\s*"Sacar"|<QuickAction title="Sacar"[^\n]*onPress=/);
-  assert.match(dashboard, /<QuickAction title="Sacar"[^\n]+unavailableReason=/);
-  assert.doesNotMatch(finance, /Disponível na SorteX/);
-  assert.match(finance, /Confira o que já caiu na sua conta/);
-  assert.match(finance, /Disponibilidade no controle interno/);
-  assert.match(finance, /formatFinanceMoney\(balance.available\)/);
+  assert.doesNotMatch(dashboard + finance, /title="Sacar"|Saldo interno|balance\.available|balance\.blocked|balance\.pending/);
+  assert.match(finance, /Consulte recebimentos e valores disponíveis no seu gateway/);
+  assert.match(finance, /isHistoricalCustodyEntry\(entry\.type\)/);
   assert.match(finance, /podem ser estimadas/);
   assert.match(finance, /Extrato interno/);
-  assert.match(ledger, /PAYOUT_REQUEST: "Solicitação de saque registrada"/);
   assert.match(ledger, /PAYOUT_COMPLETED:/);
   assert.match(ledger, /PAYOUT_CANCELLED:/);
 });

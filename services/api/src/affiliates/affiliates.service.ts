@@ -137,7 +137,6 @@ export class AffiliatesService {
   }
   async organizerDashboard(user: AuthenticatedUser) {
     this.organizer(user);
-    await this.commissionService.releaseDue(this.prisma);
     const [programs, affiliates, links, conversions, commissions] =
       await Promise.all([
         this.prisma.affiliateProgram.findMany({
@@ -478,7 +477,6 @@ export class AffiliatesService {
     };
   }
   async dashboard(user: AuthenticatedUser) {
-    await this.commissionService.releaseDue(this.prisma);
     const memberships = await this.prisma.affiliate.findMany({
       where: { userId: user.id },
       include: {

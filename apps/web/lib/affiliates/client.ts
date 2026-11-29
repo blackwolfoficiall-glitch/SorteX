@@ -18,5 +18,4 @@ export const resendInvite=(id:string)=>authRequest<{inviteUrl:string}>(`${root}/
 export const organizerAffiliateDashboard=()=>authRequest<AffiliateSummary>(`${root}/affiliates/organizer/dashboard`,{cache:'no-store'});
 export const organizerConversions=()=>authRequest<any[]>(`${root}/affiliates/organizer/conversions`,{cache:'no-store'});
 export const organizerCommissions=()=>authRequest<any[]>(`${root}/affiliates/organizer/commissions`,{cache:'no-store'});
-export const commissionAction=(id:string,action:'release'|'pay')=>authRequest(`${root}/affiliates/organizer/commissions/${id}/${action}`,{method:'POST'});
 export const affiliateDashboard=()=>authRequest<any>(`${root}/affiliate/dashboard`,{cache:'no-store'});

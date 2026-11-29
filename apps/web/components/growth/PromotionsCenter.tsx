@@ -445,7 +445,7 @@ export default function PromotionsCenter() {
         ...base,
         discountType: form.discountType,
         value: Number(form.value),
-        notice: "Crédito promocional sem saque.",
+        notice: "Desconto aplicável nas compras elegíveis.",
       };
     if (form.type === "PACKAGE")
       return {

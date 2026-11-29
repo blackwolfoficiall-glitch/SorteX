@@ -129,15 +129,6 @@ export default function Sidebar() {
             PRO
           </span>
 
-          <div className="mt-6 border-t border-zinc-700 pt-4">
-            <p className="text-zinc-400 text-sm">
-              Saldo disponível
-            </p>
-
-            <h3 className="text-2xl font-bold text-violet-400">
-              R$ 2.458,90
-            </h3>
-          </div>
         </div>
       </div>
 

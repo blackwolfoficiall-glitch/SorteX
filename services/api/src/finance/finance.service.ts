@@ -46,7 +46,7 @@ type CampaignFinanceSummary = Prisma.CampaignFinancialSummaryGetPayload<{
 export class FinanceService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly availability: BalanceAvailabilityService,
+    _availability: BalanceAvailabilityService,
   ) {}
   async accountForOrganizer(id: string) {
     return this.prisma.financialAccount.upsert({
@@ -66,11 +66,7 @@ export class FinanceService {
     });
   }
   async overview(user: AuthenticatedUser) {
-    const account = await this.accountForOrganizer(user.id);
-    await this.availability.releaseDue(account.id);
-    const fresh = await this.prisma.financialAccount.findUniqueOrThrow({
-      where: { id: account.id },
-    });
+    const fresh = await this.organizerAccountSnapshot(user.id);
     const now = new Date(),
       day = new Date(now.getFullYear(), now.getMonth(), now.getDate()),
       week = new Date(now.getTime() - 7 * 86400000),
@@ -94,13 +90,13 @@ export class FinanceService {
     return this.serialize({
       account: fresh,
       balance: {
-        gross: Number(fresh.lifetimeGrossRevenue),
-        net: Number(fresh.lifetimeNetRevenue),
-        available: Number(fresh.availableBalance),
-        pending: Number(fresh.pendingBalance),
-        blocked: Number(fresh.blockedBalance),
-        platformFees: Number(fresh.lifetimePlatformFees),
-        gatewayFees: Number(fresh.lifetimeGatewayFees),
+        gross: Number(fresh?.lifetimeGrossRevenue ?? 0),
+        net: Number(fresh?.lifetimeNetRevenue ?? 0),
+        available: Number(fresh?.availableBalance ?? 0),
+        pending: Number(fresh?.pendingBalance ?? 0),
+        blocked: Number(fresh?.blockedBalance ?? 0),
+        platformFees: Number(fresh?.lifetimePlatformFees ?? 0),
+        gatewayFees: Number(fresh?.lifetimeGatewayFees ?? 0),
         totalRequested: Number(payouts._sum.amount ?? 0),
       },
       periods: {
@@ -111,7 +107,8 @@ export class FinanceService {
     });
   }
   async statement(user: AuthenticatedUser, q: StatementQueryDto) {
-    const account = await this.accountForOrganizer(user.id);
+    const account = await this.organizerAccountSnapshot(user.id);
+    if (!account) return { data: [], pagination: { page: q.page, limit: q.limit, total: 0, pages: 0 } };
     return this.statementForAccount(account.id, q);
   }
   private organizerAccountSnapshot(id: string) {
@@ -265,7 +262,7 @@ export class FinanceService {
     const profile = await this.prisma.organizerProfile.findUnique({
       where: { userId: user.id },
     });
-    const account = await this.accountForOrganizer(user.id);
+    const account = await this.organizerAccountSnapshot(user.id);
     return {
       plan: profile?.currentPlan ?? 'BASIC',
       configuredRate: Number(
@@ -278,8 +275,8 @@ export class FinanceService {
       platformFeeWaived: profile?.platformFeeWaived ?? false,
       monthlyFee: Number(profile?.monthlyFee ?? 0),
       monthlyFeeWaived: profile?.monthlyFeeWaived ?? false,
-      totalPlatformFees: Number(account.lifetimePlatformFees),
-      totalGatewayFees: Number(account.lifetimeGatewayFees),
+      totalPlatformFees: Number(account?.lifetimePlatformFees ?? 0),
+      totalGatewayFees: Number(account?.lifetimeGatewayFees ?? 0),
     };
   }
   payouts(user: AuthenticatedUser) {

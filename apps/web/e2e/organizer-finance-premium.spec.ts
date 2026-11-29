@@ -23,7 +23,7 @@ test("organizer reads actual balances and fees, filters and exports the statemen
   const statementData = await statement.json();
   const account = page.getByRole("region", { name: "Posição contábil interna" });
   await expect(account).toContainText("Confira recebimentos e prazos de liquidação diretamente no seu gateway.");
-  await expect(account.getByRole("heading", { name: "Disponibilidade no controle interno" })).toBeVisible();
+  await expect(account.getByRole("heading", { name: "Vendas brutas registradas" })).toBeVisible();
   await expect(page.getByRole("button", { name: /sacar|solicitar saque/i })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /sacar|solicitar saque/i })).toHaveCount(0);
   await expect(account.locator(".sx-finance-ticket-amount")).toHaveText(currency(balance.available));
@@ -58,7 +58,7 @@ test("organizer reads actual balances and fees, filters and exports the statemen
   const gross = cents("CREDIT", "GROSS_SALE");
   const net = cents("CREDIT", "ORGANIZER_NET_REVENUE");
   await expect(movements.getByText("Vendas brutas registradas").locator("..")).toContainText(currency(gross / 100));
-  await expect(movements.getByText("Receita líquida registrada").locator("..")).toContainText(currency(net / 100));
+  await expect(movements.getByText("Valor líquido estimado das vendas").locator("..")).toContainText(currency(net / 100));
   const downloaded = page.waitForEvent("download");
   await downloadButton.click();
   expect((await downloaded).suggestedFilename()).toMatch(/^sortex-extrato-.*\.xls$/);

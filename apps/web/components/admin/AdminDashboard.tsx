@@ -29,11 +29,9 @@ const unavailable = "Indisponível";
 const alertLabels: Record<string, string> = {
   WEBHOOK_FAILURES: "Falhas de webhook",
   EXPIRED_RESERVATIONS: "Reservas expiradas não baixadas",
-  BALANCE_INCONSISTENCY: "Saldos inconsistentes",
   CAMPAIGNS_WITHOUT_RULE: "Campanhas publicadas sem regra registrada",
   PENDING_DRAWS: "Apurações pendentes",
   PENDING_DOCUMENTS: "Documentos pendentes",
-  LATE_PAYOUTS: "Repasses em atraso",
 };
 const severityLabels: Record<string, string> = { CRITICAL: "Crítico", WARNING: "Atenção", INFO: "Informativo" };
 
@@ -176,7 +174,6 @@ function Overview({ data }: { data: Data }) {
             detail={pendingOrganizers === unavailable ? undefined : `${pendingOrganizers} pendentes`} />
           <Kpi icon={Ticket} label="Campanhas publicadas" value={count(totals.campaignsPublished)} />
           <Kpi icon={ShieldCheck} label="Organizadores verificados" value={count(totals.organizersVerified)} />
-          <Kpi icon={AlertTriangle} label="Repasses pendentes" value={count(totals.pendingPayouts)} />
           <Kpi icon={AlertTriangle} label="Chamados abertos" value={count(totals.openSupport)} />
         </dl>
       </section>

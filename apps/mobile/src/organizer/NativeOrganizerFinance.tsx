@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import {
   PremiumButton,
-  PremiumGradient,
   PremiumMessage,
   PremiumPage,
   PremiumPanel,
@@ -12,6 +11,7 @@ import {
 import {
   formatFinanceMoney,
   ledgerStatuses,
+  isHistoricalCustodyEntry,
   ledgerTypes,
   loadOrganizerFinance,
   statementPageNavigation,
@@ -75,9 +75,9 @@ export function NativeOrganizerFinance({
   const reload = () => setAttempt((current) => current + 1);
   return (
     <PremiumPage title="Financeiro" top={false} bottom>
-      <PremiumMessage message="Este painel mostra os registros internos da SorteX. Confira o que já caiu na sua conta com a empresa que processa seus pagamentos." />
+      <PremiumMessage message="Este demonstrativo mostra vendas e taxas registradas. Consulte recebimentos e valores disponíveis no seu gateway." />
       {verifiedPrior && (
-        <PremiumMessage message="Posição contábil e taxas da última consulta enquanto a nova página do extrato é carregada." />
+        <PremiumMessage message="Vendas e taxas da última consulta enquanto a nova página do demonstrativo carrega." />
       )}
       {balance && <BalanceCards balance={balance} />}
 
@@ -95,7 +95,7 @@ export function NativeOrganizerFinance({
           >
             {verifiedPrior
               ? `Carregando a página ${page} do extrato…`
-              : "Consultando saldos, taxas e extrato…"}
+              : "Consultando vendas, taxas e registros…"}
           </Text>
         </PremiumPanel>
       )}
@@ -130,51 +130,21 @@ export function NativeOrganizerFinance({
 }
 
 function BalanceCards({ balance }: { balance: FinanceBalance }) {
-  const theme = usePremiumTheme();
   if (!balance.accountExists) {
     return (
-      <PremiumPanel title="Saldo interno">
-        <PremiumMessage message="Ainda não há uma conta financeira interna para este organizador." />
+      <PremiumPanel title="Vendas e taxas">
+        <PremiumMessage message="Ainda não há vendas ou taxas registradas." />
       </PremiumPanel>
     );
   }
   return (
-    <>
-      <View style={[styles.balance, { backgroundColor: theme.purple }]}>
-        <PremiumGradient />
-        <Text
-          accessibilityRole="header"
-          style={[premiumTypography.section, { color: theme.white }]}
-        >
-          Saldo interno
-        </Text>
-        <Text style={[premiumTypography.label, { color: theme.white }]}>Disponibilidade no controle interno</Text>
-        <Text style={[styles.balanceAmount, { color: theme.white }]}>
-          {formatFinanceMoney(balance.available)}
-        </Text>
-        <View style={styles.balanceOthers}>
-          <View style={styles.pocket}>
-            <Text style={[premiumTypography.body, { color: theme.white }]}>Pendente no controle</Text>
-            <Text style={[premiumTypography.label, { color: theme.white }]}>
-              {formatFinanceMoney(balance.pending)}
-            </Text>
-          </View>
-          <View style={styles.pocket}>
-            <Text style={[premiumTypography.body, { color: theme.white }]}>Bloqueado no controle</Text>
-            <Text style={[premiumTypography.label, { color: theme.white }]}>
-              {formatFinanceMoney(balance.blocked)}
-            </Text>
-          </View>
-        </View>
-      </View>
-      <PremiumPanel title="Receitas e taxas registradas">
-        <MoneyRow label="Receita bruta registrada" value={balance.gross} />
-        <MoneyRow label="Receita líquida registrada" value={balance.net} />
-        <MoneyRow label="Taxas SorteX" value={balance.platformFees} />
-        <MoneyRow label="Taxas de processamento registradas" value={balance.gatewayFees} />
-        <PremiumMessage message="As taxas de processamento podem ser estimadas. Confira o valor cobrado com a empresa de pagamentos. A receita registrada não é lucro." />
-      </PremiumPanel>
-    </>
+    <PremiumPanel title="Vendas e taxas">
+      <MoneyRow label="Vendas brutas registradas" value={balance.gross} />
+      <MoneyRow label="Valor líquido estimado das vendas" value={balance.net} />
+      <MoneyRow label="Taxas SorteX" value={balance.platformFees} />
+      <MoneyRow label="Taxas de processamento registradas" value={balance.gatewayFees} />
+      <PremiumMessage message="As taxas de processamento podem ser estimadas. Consulte recebimentos e valores disponíveis no seu gateway." />
+    </PremiumPanel>
   );
 }
 
@@ -200,15 +170,15 @@ function StatementPage({
   onPage: (page: number) => void;
 }) {
   const theme = usePremiumTheme();
-  const { page, last, total, next, previous, pastEnd } = statementPageNavigation(
+  const { page, last, next, previous, pastEnd } = statementPageNavigation(
     statement.pagination,
   );
-  const count = total.toLocaleString("pt-BR");
+  const rows = statement.data.filter((entry) => !isHistoricalCustodyEntry(entry.type));
   return (
     <>
       <PremiumPanel title="Extrato interno">
         <PremiumMessage
-          message={total === 1 ? "1 lançamento registrado." : `${count} lançamentos registrados.`}
+          message={rows.length === 1 ? "1 registro exibido nesta página." : `${rows.length.toLocaleString("pt-BR")} registros exibidos nesta página.`}
         />
         {pastEnd ? (
           <>
@@ -217,7 +187,7 @@ function StatementPage({
           </>
         ) : (
           <>
-            {total > 0 && (
+            {rows.length > 0 && (
               <PremiumMessage message="As datas e horas seguem o horário deste aparelho." />
             )}
             {last > 1 && (
@@ -250,7 +220,7 @@ function StatementPage({
                 </View>
               </>
             )}
-            {!statement.data.length && (
+            {!rows.length && (
               <PremiumMessage
                 message={
                   page === 1
@@ -262,7 +232,7 @@ function StatementPage({
           </>
         )}
       </PremiumPanel>
-      {!pastEnd && statement.data.map((entry) => <StatementItem key={entry.id} entry={entry} />)}
+      {!pastEnd && rows.map((entry) => <StatementItem key={entry.id} entry={entry} />)}
     </>
   );
 }
@@ -270,7 +240,7 @@ function StatementPage({
 function StatementItem({ entry }: { entry: LedgerItem }) {
   const theme = usePremiumTheme();
   const debit = entry.direction === "DEBIT";
-  const name = debit ? "Débito interno" : "Crédito interno";
+  const name = debit ? "Dedução registrada" : "Valor registrado";
   const formatted = formatFinanceMoney(entry.amount, entry.direction);
   return (
     <PremiumPanel title={ledgerTypes[entry.type]}>
@@ -291,10 +261,6 @@ function StatementItem({ entry }: { entry: LedgerItem }) {
 }
 
 const styles = StyleSheet.create({
-  balance: { gap: 10, borderRadius: 24, overflow: "hidden", padding: 18 },
-  balanceAmount: { fontSize: 32, fontWeight: "800", letterSpacing: -0.6 },
-  balanceOthers: { paddingTop: 8, flexDirection: "row", flexWrap: "wrap", gap: 12 },
-  pocket: { flexBasis: 124, flexGrow: 1, minWidth: 0, gap: 3 },
   moneyRow: {
     gap: 6,
     flexDirection: "row",
