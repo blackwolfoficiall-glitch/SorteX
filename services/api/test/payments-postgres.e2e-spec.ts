@@ -2141,6 +2141,173 @@ isolated('Pagamento HTTP + PostgreSQL (provedor não contatado)', () => {
       sdk.mockRestore();
     }
   });
+  it.each([
+    ['no prazo', -1000],
+    ['fora do prazo', 1000],
+  ] as const)(
+    'classifica por data do provedor quando o aviso chega tarde: %s',
+    async (_name, difference) => {
+      const run = randomUUID();
+      const server = app.getHttpServer() as Server;
+      const [{ id: buyerId }] = buyers;
+      const owner = await organizerFixture(`deadline-${run}@example.test`);
+      const campaign = await prisma.campaign.create({
+        data: {
+          organizerId: owner.id,
+          title: 'Campanha sintética de prazo',
+          slug: `deadline-${run}`,
+          status: 'PUBLISHED',
+          numberPrice: 5,
+          totalNumbers: 10,
+          reservedNumbers: 1,
+        },
+      });
+      const cutoff = new Date(Date.now() - 180_000);
+      const expiresAt = new Date(cutoff.getTime() + 60_000);
+      const createdAt = new Date(cutoff.getTime() - 30 * 60_000);
+      const approvedAt = new Date(cutoff.getTime() + difference);
+      const purchase = await prisma.purchase.create({
+        data: {
+          buyerId,
+          campaignId: campaign.id,
+          quantity: 1,
+          selectionMode: 'MANUAL',
+          unitPrice: 5,
+          subtotal: 5,
+          discount: 0,
+          total: 5,
+          expiresAt,
+          createdAt,
+          status: 'AWAITING_PAYMENT',
+        },
+      });
+      await prisma.ticket.create({
+        data: {
+          campaignId: campaign.id,
+          buyerId,
+          purchaseId: purchase.id,
+          number: 2,
+          status: 'RESERVED',
+          reservedUntil: expiresAt,
+        },
+      });
+      const row = await prisma.payment.create({
+        data: {
+          buyerId,
+          campaignId: campaign.id,
+          organizerId: owner.id,
+          purchaseId: purchase.id,
+          provider: 'MERCADO_PAGO',
+          providerPaymentId: `deadline-order-${run}`,
+          externalReference: `deadline-ref-${run}`,
+          activePurchaseKey: purchase.id,
+          method: 'PIX',
+          status: 'PENDING',
+          amount: 5,
+          netAmount: 5,
+          createdAt,
+          expiresAt,
+          metadata: {
+            requiresProviderPixExpiry: true,
+            providerPixExpiresAt: cutoff.toISOString(),
+          },
+        },
+      });
+      const lookup = jest.spyOn(Order.prototype, 'get').mockResolvedValue({
+        id: row.providerPaymentId!,
+        external_reference: row.externalReference,
+        total_amount: '5.00',
+        created_date: createdAt.toISOString(),
+        status: 'processed',
+        status_detail: 'accredited',
+        transactions: {
+          payments: [
+            {
+              amount: '5.00',
+              status: 'processed',
+              status_detail: 'accredited',
+              date_of_expiration: cutoff.toISOString(),
+              date_approved: approvedAt.toISOString(),
+            } as NonNullable<
+              NonNullable<
+                Awaited<ReturnType<Order['get']>>['transactions']
+              >['payments']
+            >[number],
+          ],
+        },
+      });
+      const notify = () => {
+        const ts = String(Math.floor(Date.now() / 1000));
+        const rid = randomUUID();
+        const digest = createHmac('sha256', secret)
+          .update(`id:${row.providerPaymentId};request-id:${rid};ts:${ts};`)
+          .digest('hex');
+        return request(server)
+          .post('/webhooks/payments/mercado-pago')
+          .query({ 'data.id': row.providerPaymentId! })
+          .set('x-request-id', rid)
+          .set('x-signature', `ts=${ts},v1=${digest}`)
+          .send({
+            id: `deadline-event-${run}`,
+            action: 'order.updated',
+            data: { id: row.providerPaymentId },
+          });
+      };
+      try {
+        if (difference < 0) {
+          const batch = await Promise.all(
+            Array.from({ length: 12 }, () => notify()),
+          );
+          expect(batch.every((reply) => reply.status === 200)).toBe(true);
+          expect(
+            batch.filter((reply) => reply.body.duplicate === false),
+          ).toHaveLength(1);
+        } else {
+          await notify().expect(409);
+          await notify().expect(200, { received: true, duplicate: true });
+        }
+        const updated = await prisma.payment.findUniqueOrThrow({
+          where: { id: row.id },
+          include: {
+            purchase: true,
+            expirationReview: true,
+            campaign: true,
+            ledgerEntries: true,
+          },
+        });
+        const sold = await prisma.ticket.count({
+          where: { purchaseId: purchase.id, status: 'SOLD' },
+        });
+        if (difference < 0) {
+          expect(updated.approvedAt).toEqual(approvedAt);
+          expect(updated.campaign.grossRevenue.toFixed(2)).toBe('5.00');
+          expect(
+            updated.ledgerEntries.filter(
+              ({ type }) => type === 'ORGANIZER_NET_REVENUE',
+            ),
+          ).toHaveLength(1);
+          expect(updated.expirationReview).toBeNull();
+          expect(sold).toBe(1);
+        } else {
+          expect(updated.campaign.grossRevenue.toFixed(2)).toBe('0.00');
+          expect(updated.ledgerEntries).toHaveLength(0);
+          expect(updated.expirationReview).toMatchObject({
+            state: 'MANUAL',
+            reason: 'APPROVED_WITHOUT_TICKET',
+          });
+          expect(sold).toBe(0);
+          expect(
+            await prisma.ticket.count({
+              where: { purchaseId: purchase.id, status: 'RESERVED' },
+            }),
+          ).toBe(1);
+        }
+      } finally {
+        lookup.mockRestore();
+      }
+    },
+  );
+
   it('libera somente a cota sem pagamento após expiração e admite um único comprador na nova disputa', async () => {
     const run = randomUUID();
     const owner = await organizerFixture(`reuse-organizer-${run}@example.test`);
