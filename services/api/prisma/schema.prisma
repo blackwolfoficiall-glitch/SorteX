@@ -2435,6 +2435,7 @@ model Payment {
   campaign          Campaign        @relation(fields: [campaignId], references: [id], onDelete: Restrict)
   organizer         User            @relation("PaymentOrganizer", fields: [organizerId], references: [id], onDelete: Restrict)
   events            PaymentEvent[]
+  expirationReview PaymentExpirationReview?
   ledgerEntries     LedgerEntry[]
 
   @@unique([provider, providerPaymentId])
@@ -2443,6 +2444,33 @@ model Payment {
   @@index([organizerId, status])
   @@index([campaignId, status])
   @@index([createdAt])
+}
+
+// Queue metadata only; it carries no authority to release a reservation.
+model PaymentExpirationReview {
+  paymentId     String    @id
+  state         String    @default("PENDING")
+  reason        String
+  attempts      Int       @default(0)
+  nextCheckAt   DateTime
+  lastCheckedAt DateTime?
+  resolvedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  payment       Payment   @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([state, nextCheckAt])
+}
+
+// Persistent across invocations and API containers. A global lease serializes
+// ticks; the lease alone never authorizes a payment-state change.
+model PaymentReviewHeartbeat {
+  id               String    @id
+  leaseToken       String?
+  leaseUntil       DateTime?
+  lastStartedAt    DateTime?
+  lastCompletedAt  DateTime?
+  lastFailedAt     DateTime?
 }
 
 model PaymentEvent {

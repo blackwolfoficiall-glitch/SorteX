@@ -1,6 +1,12 @@
-import AdminResourcePage from '@/components/admin/AdminResourcePage';
-import '../usuarios/users-premium.css';
+import AdminResourcePage from "@/components/admin/AdminResourcePage";
+import { PaymentReviewPanel } from "@/components/admin/PaymentReviewPanel";
+import "../usuarios/users-premium.css";
 
 export default function Page() {
-  return <AdminResourcePage mode="payments" premiumPayments />;
+  return (
+    <>
+      <PaymentReviewPanel compact />
+      <AdminResourcePage mode="payments" premiumPayments />
+    </>
+  );
 }
