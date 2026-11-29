@@ -23,7 +23,9 @@ export default function DrawWorkspace({mode}:{mode:Mode}){
       }
       setMessage(path.endsWith('/import/caixa')
         ? 'Extração importada e aguardando revisão. Nenhum resultado de campanha foi publicado.'
-        : 'Operação concluída com registro auditável.');
+        : path === 'admin/lottery-draws'
+          ? 'Extração salva. Outra pessoa autorizada precisa revisar antes da apuração.'
+          : 'Operação concluída com registro auditável.');
       if(mode==='admin'){
         try {
           const refreshed=await fetch(endpoint);
@@ -54,7 +56,7 @@ export default function DrawWorkspace({mode}:{mode:Mode}){
             <ReviewLotteryForm
               id={item.id}
               extraction={String(item.extractionNumber ?? '')}
-              verified={item.status === 'VERIFIED'}
+              verified={item.status === 'VERIFIED' && item.manualReviewConfirmed !== false}
               onReview={(id, decision, reason) => action(`admin/lottery-draws/${encodeURIComponent(id)}/${decision}`, { reason })}
             />
           ) : null
@@ -199,7 +201,7 @@ function ReviewLotteryForm({id,extraction,verified,onReview}:{id:string,extracti
     </div>
   </div>;
 }
-function LotteryForm({onSubmit}:{onSubmit:(data:JsonRecord)=>Promise<void>}){const [values,setValues]=useState({extractionNumber:'',drawDate:'',firstPrize:'',secondPrize:'',thirdPrize:'',fourthPrize:'',fifthPrize:''});return <form className={card} onSubmit={e=>{e.preventDefault();void onSubmit({...values,sourceType:'MANUAL'});}}><h2 className="text-lg font-bold">Cadastrar extração</h2><div className="mt-4 grid gap-3 md:grid-cols-2"><Field label="Extração" value={values.extractionNumber} onChange={v=>setValues({...values,extractionNumber:v})}/><Field label="Data (ISO)" value={values.drawDate} onChange={v=>setValues({...values,drawDate:v})}/>{(['firstPrize','secondPrize','thirdPrize','fourthPrize','fifthPrize'] as const).map((key,i)=><Field key={key} label={`${i+1}º prêmio (5 dígitos)`} value={values[key]} onChange={v=>setValues({...values,[key]:v})}/>)}</div><div className="mt-4"><Button onClick={()=>undefined}>Salvar para revisão</Button></div></form>}
+function LotteryForm({onSubmit}:{onSubmit:(data:JsonRecord)=>Promise<void>}){const [values,setValues]=useState({extractionNumber:'',drawDate:'',firstPrize:'',secondPrize:'',thirdPrize:'',fourthPrize:'',fifthPrize:''});return <form className={card} onSubmit={e=>{e.preventDefault();void onSubmit({...values,sourceType:'MANUAL'});}}><h2 className="text-lg font-bold">Cadastrar extração manualmente</h2><p className="mt-1 text-sm text-slate-600">Confira a data e os cinco prêmios na fonte. O registro só poderá ser usado após revisão por outra pessoa autorizada.</p><div className="mt-4 grid gap-3 md:grid-cols-2"><Field label="Extração" value={values.extractionNumber} onChange={v=>setValues({...values,extractionNumber:v})}/><Field label="Data (ISO)" value={values.drawDate} onChange={v=>setValues({...values,drawDate:v})}/>{(['firstPrize','secondPrize','thirdPrize','fourthPrize','fifthPrize'] as const).map((key,i)=><Field key={key} label={`${i+1}º prêmio (5 dígitos)`} value={values[key]} onChange={v=>setValues({...values,[key]:v})}/>)}</div><div className="mt-4"><Button onClick={()=>undefined}>Salvar para revisão</Button></div></form>}
 function CaixaImportForm({onSubmit}:{onSubmit:(extractionNumber:string)=>Promise<void>}){
   const [extractionNumber,setExtractionNumber]=useState('');
   const [busy,setBusy]=useState(false);
@@ -210,7 +212,7 @@ function CaixaImportForm({onSubmit}:{onSubmit:(extractionNumber:string)=>Promise
     try { await onSubmit(extractionNumber); } finally { setBusy(false); }
   }}>
     <h2 className="text-lg font-bold">Importar extração da CAIXA</h2>
-    <p className="mt-1 text-sm text-slate-600">A consulta é feita somente quando habilitada neste ambiente. Os prêmios originais são guardados e a extração fica pendente de revisão.</p>
+    <p className="mt-1 text-sm text-slate-600">Até três tentativas, quando a consulta estiver habilitada. Se a CAIXA não responder, use o cadastro manual. Nada fica disponível para apuração sem revisão.</p>
     <label className="mt-4 grid gap-2 text-sm font-semibold text-slate-700">Número da extração da CAIXA
       <input className="rounded-xl border border-slate-200 p-3 font-normal" value={extractionNumber} onChange={e=>setExtractionNumber(e.target.value)} inputMode="numeric" pattern="[1-9][0-9]{0,8}" required/>
     </label>

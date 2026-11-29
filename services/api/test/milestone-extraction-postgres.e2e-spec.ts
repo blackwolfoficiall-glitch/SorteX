@@ -1,3 +1,7 @@
+import {
+  manualLotteryProof,
+  MANUAL_LOTTERY_VERIFIED,
+} from '../src/draws/lottery-review-proof';
 import type { INestApplication } from '@nestjs/common';
 import { LotteryDrawStatus, LotterySourceType } from '@prisma/client';
 import { hash } from 'bcrypt';
@@ -17,6 +21,8 @@ isolated(
     let origin: string;
     let organizerId: string;
     let buyerId: string;
+    let federalEntryId: string;
+    let federalReviewId: string;
     let headers: Record<string, string>;
     const original = new Map<string, string | undefined>();
 
@@ -73,6 +79,21 @@ isolated(
         },
       });
       buyerId = buyer.id;
+      const federalUsers = await Promise.all(
+        ['entry', 'review'].map((kind) =>
+          prisma.user.create({
+            data: {
+              name: 'Synthetic Federal ' + kind,
+              email: 'federal-' + kind + '@example.test',
+              password: passwordHash,
+              role: 'ADMIN',
+              adminTeamRole: 'SUPERADMIN',
+            },
+          }),
+        ),
+      );
+      [federalEntryId, federalReviewId] = federalUsers.map(({ id }) => id);
+
       const login = await fetch(origin + '/auth/login', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -103,7 +124,10 @@ isolated(
       officialProof = true,
       provider = 'LOTERIA_FEDERAL',
     ) {
-      return prisma.lotteryDraw.create({
+      const manualVerified =
+        sourceType !== 'OFFICIAL_API' &&
+        ['VERIFIED', 'LOCKED'].includes(status);
+      const row = await prisma.lotteryDraw.create({
         data: {
           extractionNumber: `synthetic-${randomUUID()}`,
           provider,
@@ -117,6 +141,13 @@ isolated(
           fourthPrize: '82438',
           fifthPrize: '39210',
           reviewedAt: new Date(),
+          ...(manualVerified
+            ? {
+                enteredByUserId: federalEntryId,
+                reviewedByUserId: federalReviewId,
+                notes: 'Conferência sintética em duas etapas.',
+              }
+            : {}),
           ...(sourceType === 'OFFICIAL_API' && officialProof
             ? {
                 sourcePrizes: [
@@ -132,6 +163,18 @@ isolated(
             : {}),
         },
       });
+      if (manualVerified)
+        await prisma.auditLog.create({
+          data: {
+            entityType: 'LotteryDraw',
+            entityId: row.id,
+            action: MANUAL_LOTTERY_VERIFIED,
+            actorUserId: federalReviewId,
+            actorRole: 'ADMIN',
+            newData: manualLotteryProof(row),
+          },
+        });
+      return row;
     }
 
     async function fixture(options: {

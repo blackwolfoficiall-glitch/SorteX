@@ -62,6 +62,7 @@ function soldTicket(number = 54873) {
 describe('DrawsService winner lookup', () => {
   function setup() {
     const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       campaign: { findUnique: jest.fn() },
       campaignDraw: { findUnique: jest.fn() },
       lotteryDraw: { findFirst: jest.fn() },

@@ -31,6 +31,14 @@ import {
 } from './caixa-federal-results.service';
 import { AuditHashService } from './audit-hash.service';
 import {
+  auditedManualLotteryIds,
+  lockLottery,
+  MANUAL_LOTTERY_VERIFIED,
+  manualLotteryProof,
+  trustedLottery,
+  trustedLotteryFilter,
+} from './lottery-review-proof';
+import {
   DrawRuleDefinition,
   DrawRuleEngineService,
 } from './draw-rule-engine.service';
@@ -64,21 +72,42 @@ export class DrawsService {
       throw new BadRequestException(
         'Use a importação oficial para registrar uma resposta da CAIXA.',
       );
-    const draw = await this.prisma.lotteryDraw.create({
-      data: {
-        ...dto,
-        drawDate: new Date(dto.drawDate),
-        enteredByUserId: user.id,
-        status: LotteryDrawStatus.PENDING_REVIEW,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const draw = await tx.lotteryDraw.create({
+        data: {
+          ...dto,
+          drawDate: new Date(dto.drawDate),
+          enteredByUserId: user.id,
+          status: LotteryDrawStatus.PENDING_REVIEW,
+        },
+      });
+      await this.audit(
+        'LotteryDraw',
+        draw.id,
+        'CREATED',
+        user,
+        undefined,
+        draw,
+        tx,
+      );
+      return draw;
     });
-    await this.audit('LotteryDraw', draw.id, 'CREATED', user, undefined, draw);
-    return draw;
   }
   async importCaixaLotteryDraw(
     user: AuthenticatedUser,
     extractionNumber: string,
   ) {
+    const existing = await this.prisma.lotteryDraw.findUnique({
+      where: {
+        lotteryName_extractionNumber: {
+          lotteryName: 'Loteria Federal',
+          extractionNumber,
+        },
+      },
+      select: { id: true },
+    });
+    if (existing)
+      throw new ConflictException('Esta extração já está cadastrada.');
     const record = await this.caixa.fetchExtraction(extractionNumber);
     const [firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize] =
       record.prizes;
@@ -124,8 +153,18 @@ export class DrawsService {
     }
   }
 
-  listLotteryDraws() {
-    return this.prisma.lotteryDraw.findMany({ orderBy: { drawDate: 'desc' } });
+  async listLotteryDraws() {
+    const [records, verified] = await Promise.all([
+      this.prisma.lotteryDraw.findMany({ orderBy: { drawDate: 'desc' } }),
+      auditedManualLotteryIds(this.prisma),
+    ]);
+    const eligible = new Set(verified);
+    return records.map((record) => ({
+      ...record,
+      ...(record.sourceType !== LotterySourceType.OFFICIAL_API && {
+        manualReviewConfirmed: eligible.has(record.id),
+      }),
+    }));
   }
   async getLotteryDraw(id: string) {
     const item = await this.prisma.lotteryDraw.findUnique({ where: { id } });
@@ -137,41 +176,51 @@ export class DrawsService {
     user: AuthenticatedUser,
     dto: Partial<CreateLotteryDrawDto>,
   ) {
-    const current = await this.getLotteryDraw(id);
-    if (current.status === LotteryDrawStatus.LOCKED)
-      throw new ConflictException('Resultado bloqueado não pode ser alterado.');
-    if (
-      current.sourceType === LotterySourceType.OFFICIAL_API ||
-      dto.sourceType === LotterySourceType.OFFICIAL_API
-    )
-      throw new ConflictException(
-        'Registros importados da CAIXA não podem ser editados manualmente. Use a revisão administrativa.',
-      );
-    this.assertFivePrizes({ ...current, ...dto });
-    const next = await this.prisma.lotteryDraw.update({
-      where: { id },
-      data: {
-        provider: dto.provider,
-        lotteryName: dto.lotteryName,
-        extractionNumber: dto.extractionNumber,
-        drawDate: dto.drawDate ? new Date(dto.drawDate) : undefined,
-        drawTime: dto.drawTime,
-        firstPrize: dto.firstPrize,
-        secondPrize: dto.secondPrize,
-        thirdPrize: dto.thirdPrize,
-        fourthPrize: dto.fourthPrize,
-        fifthPrize: dto.fifthPrize,
-        sourceUrl: dto.sourceUrl,
-        sourceType: dto.sourceType,
-        notes: dto.notes,
-        status: LotteryDrawStatus.PENDING_REVIEW,
-        reviewedByUserId: null,
-        reviewedAt: null,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const current = await lockLottery(tx, id);
+      if (
+        current.status === LotteryDrawStatus.LOCKED ||
+        current.status === LotteryDrawStatus.VERIFIED
+      )
+        throw new ConflictException(
+          'Resultado já revisado não pode ser editado. Rejeite-o antes de corrigir.',
+        );
+      if (
+        current.sourceType === LotterySourceType.OFFICIAL_API ||
+        dto.sourceType === LotterySourceType.OFFICIAL_API
+      )
+        throw new ConflictException(
+          'Registros importados da CAIXA não podem ser editados manualmente. Use a revisão administrativa.',
+        );
+      this.assertFivePrizes({ ...current, ...dto });
+      const next = await tx.lotteryDraw.update({
+        where: { id },
+        data: {
+          provider: dto.provider,
+          lotteryName: dto.lotteryName,
+          extractionNumber: dto.extractionNumber,
+          drawDate: dto.drawDate ? new Date(dto.drawDate) : undefined,
+          drawTime: dto.drawTime,
+          firstPrize: dto.firstPrize,
+          secondPrize: dto.secondPrize,
+          thirdPrize: dto.thirdPrize,
+          fourthPrize: dto.fourthPrize,
+          fifthPrize: dto.fifthPrize,
+          sourceUrl: dto.sourceUrl,
+          sourceType: dto.sourceType,
+          notes: dto.notes,
+          // Record a preparer even for a historical row whose author is absent.
+          enteredByUserId: current.enteredByUserId ?? user.id,
+          status: LotteryDrawStatus.PENDING_REVIEW,
+          reviewedByUserId: null,
+          reviewedAt: null,
+        },
+      });
+      await this.audit('LotteryDraw', id, 'UPDATED', user, current, next, tx);
+      return next;
     });
-    await this.audit('LotteryDraw', id, 'UPDATED', user, current, next);
-    return next;
   }
+
   async reviewLotteryDraw(
     id: string,
     user: AuthenticatedUser,
@@ -180,33 +229,104 @@ export class DrawsService {
   ) {
     if (!reason?.trim())
       throw new BadRequestException('Justificativa obrigatória.');
-    const current = await this.getLotteryDraw(id);
-    if (current.status === LotteryDrawStatus.LOCKED)
-      throw new ConflictException('Resultado já está bloqueado.');
-    if (
-      current.sourceType === LotterySourceType.OFFICIAL_API &&
-      status === LotteryDrawStatus.LOCKED &&
-      current.status !== LotteryDrawStatus.VERIFIED
-    )
-      throw new ConflictException(
-        'Verifique a extração da CAIXA antes de bloquear alterações.',
-      );
+    const justification = reason.trim();
     return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.lotteryDraw.updateMany({
-        where: { id, status: current.status, updatedAt: current.updatedAt },
+      const current = await lockLottery(tx, id);
+      if (current.status === LotteryDrawStatus.LOCKED)
+        throw new ConflictException('Resultado já está bloqueado.');
+      const manual = current.sourceType !== LotterySourceType.OFFICIAL_API;
+      if (status === LotteryDrawStatus.LOCKED) {
+        if (current.status !== LotteryDrawStatus.VERIFIED)
+          throw new ConflictException(
+            'Verifique a extração antes de bloquear alterações.',
+          );
+        await trustedLottery(tx, id);
+      } else if (status === LotteryDrawStatus.VERIFIED) {
+        if (
+          current.status !== LotteryDrawStatus.PENDING_REVIEW &&
+          !(manual && current.status === LotteryDrawStatus.VERIFIED)
+        )
+          throw new ConflictException(
+            'A extração não está pendente de revisão.',
+          );
+        if (manual) {
+          if (!current.enteredByUserId)
+            throw new ConflictException(
+              'O cadastro não identifica quem registrou a extração. Revise o registro antes de aprovar.',
+            );
+          const participated =
+            current.enteredByUserId === user.id ||
+            !!(await tx.auditLog.findFirst({
+              where: {
+                entityType: 'LotteryDraw',
+                entityId: id,
+                action: { in: ['CREATED', 'UPDATED'] },
+                actorUserId: user.id,
+              },
+              select: { id: true },
+            }));
+          if (participated)
+            throw new ForbiddenException(
+              'Outra pessoa deve revisar esta extração: quem cadastrou ou editou não pode aprovar.',
+            );
+          if (
+            current.status === LotteryDrawStatus.VERIFIED &&
+            (await tx.lotteryDraw.count({
+              where: { id, ...(await trustedLotteryFilter(tx, id)) },
+            }))
+          )
+            throw new ConflictException(
+              'A extração já tem revisão independente.',
+            );
+        }
+        this.assertFivePrizes(current);
+        if (
+          !manual &&
+          (!current.sourceDocumentHash || !Array.isArray(current.sourcePrizes))
+        )
+          throw new ConflictException(
+            'A resposta oficial não tem comprovação de origem.',
+          );
+      } else if (
+        status !== LotteryDrawStatus.REJECTED ||
+        !(
+          [
+            LotteryDrawStatus.PENDING_REVIEW,
+            LotteryDrawStatus.VERIFIED,
+          ] as LotteryDrawStatus[]
+        ).includes(current.status)
+      ) {
+        throw new ConflictException(
+          'Esta extração não admite a transição solicitada.',
+        );
+      }
+
+      const next = await tx.lotteryDraw.update({
+        where: { id },
         data: {
           status,
-          reviewedByUserId: user.id,
-          reviewedAt: new Date(),
-          notes: reason,
+          ...(status !== LotteryDrawStatus.LOCKED && {
+            reviewedByUserId: user.id,
+            reviewedAt: new Date(),
+            notes: justification,
+          }),
         },
       });
-      if (updated.count !== 1)
-        throw new ConflictException(
-          'A extração mudou durante a revisão. Recarregue e tente novamente.',
-        );
-      const next = await tx.lotteryDraw.findUniqueOrThrow({ where: { id } });
-      await this.audit('LotteryDraw', id, status, user, current, next, tx);
+      await this.audit(
+        'LotteryDraw',
+        id,
+        manual && status === LotteryDrawStatus.VERIFIED
+          ? MANUAL_LOTTERY_VERIFIED
+          : status,
+        user,
+        current,
+        manual && status === LotteryDrawStatus.VERIFIED
+          ? manualLotteryProof(next)
+          : status === LotteryDrawStatus.LOCKED
+            ? { ...next, lockReason: justification }
+            : next,
+        tx,
+      );
       return next;
     });
   }
@@ -296,6 +416,16 @@ export class DrawsService {
     };
     const draw = await this.prisma.$transaction(async (tx) => {
       assertCampaignOperable(await lockCampaignOperation(tx, id));
+      await lockLottery(tx, lottery.id);
+      const stillTrusted = await trustedLottery(tx, lottery.id);
+      if (
+        stillTrusted.updatedAt.getTime() !== lottery.updatedAt.getTime() ||
+        JSON.stringify(this.prizes(stillTrusted)) !==
+          JSON.stringify(this.prizes(lottery))
+      )
+        throw new ConflictException(
+          'O resultado da extração mudou. Execute a prévia novamente.',
+        );
       const created = await tx.campaignDraw.create({
         data: {
           ...facts,
@@ -354,6 +484,19 @@ export class DrawsService {
     const verification = randomBytes(8).toString('hex').toUpperCase();
     return this.prisma.$transaction(async (tx) => {
       assertCampaignOperable(await lockCampaignOperation(tx, id));
+      if (draw.lotteryDrawId) {
+        await lockLottery(tx, draw.lotteryDrawId);
+        const lottery = await trustedLottery(tx, draw.lotteryDrawId);
+        const proof = (snapshot.lottery ?? {}) as Record<string, unknown>;
+        if (
+          proof.extractionNumber !== lottery.extractionNumber ||
+          proof.drawDate !== lottery.drawDate.toISOString() ||
+          JSON.stringify(proof.prizes) !== JSON.stringify(this.prizes(lottery))
+        )
+          throw new ConflictException(
+            'A extração mudou após a prévia da apuração. Revise o resultado.',
+          );
+      }
       const ticket = await tx.ticket.findFirst({
         where: { id: ticketId, campaignId: id, status: TicketStatus.SOLD },
         include: { buyer: true, purchase: true },
@@ -484,6 +627,11 @@ export class DrawsService {
     let calculatedNumber: number;
     let lotteryDrawId: string | null = existing?.lotteryDrawId ?? null;
     if (existing) {
+      if (
+        existing.status !== CampaignDrawStatus.CONFIRMED &&
+        existing.lotteryDrawId
+      )
+        await trustedLottery(this.prisma, existing.lotteryDrawId);
       calculatedNumber = Number(existing.normalizedWinningNumber);
     } else {
       const endOfDrawDay = campaign.drawDate
@@ -491,9 +639,7 @@ export class DrawsService {
         : new Date();
       const lottery = await this.prisma.lotteryDraw.findFirst({
         where: {
-          status: {
-            in: [LotteryDrawStatus.VERIFIED, LotteryDrawStatus.LOCKED],
-          },
+          ...(await trustedLotteryFilter(this.prisma)),
           drawDate: { lte: endOfDrawDay },
         },
         orderBy: { drawDate: 'desc' },
@@ -807,7 +953,10 @@ export class DrawsService {
   }
   async publicVerification(code: string) {
     const winner = await this.prisma.winner.findFirst({
-      where: { publicVerificationCode: code, campaign: { publicationBlocked: false } },
+      where: {
+        publicVerificationCode: code,
+        campaign: { publicationBlocked: false },
+      },
       include: {
         campaign: {
           include: {
@@ -846,7 +995,10 @@ export class DrawsService {
         },
       },
     });
-    if (winner?.campaign.publicationBlocked || winner?.campaignDraw.status !== CampaignDrawStatus.CONFIRMED)
+    if (
+      winner?.campaign.publicationBlocked ||
+      winner?.campaignDraw.status !== CampaignDrawStatus.CONFIRMED
+    )
       throw new NotFoundException(
         'Não há prova de ganhador válida para este código.',
       );
@@ -946,14 +1098,7 @@ export class DrawsService {
       throw new BadRequestException('A data do sorteio ainda não chegou.');
     if (strict && campaign.salesEndAt && campaign.salesEndAt > now)
       throw new BadRequestException('As vendas ainda não foram encerradas.');
-    const lottery = await this.getLotteryDraw(lotteryId);
-    if (
-      lottery.status !== LotteryDrawStatus.VERIFIED &&
-      lottery.status !== LotteryDrawStatus.LOCKED
-    )
-      throw new BadRequestException(
-        'O resultado da Loteria precisa estar verificado.',
-      );
+    const lottery = await trustedLottery(this.prisma, lotteryId);
     const rule = (campaign.publishedRuleSnapshot ??
       campaign.drawRuleTemplate?.ruleDefinition ??
       campaign.customDrawRule) as unknown as DrawRuleDefinition;
