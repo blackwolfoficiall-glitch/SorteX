@@ -38,6 +38,8 @@ async function fixture({ suppliedPayment, paymentAttempted, status = 200 }, chec
       if (url.origin !== origin.origin) return route.abort();
       if (!url.pathname.startsWith("/api/")) return route.continue();
       requests.push([request.method(), url.pathname]);
+      if (url.pathname === "/api/auth/me" && request.method() === "GET")
+        return route.fulfill({ json: { id: "fixture-buyer", name: "Comprador Sintético", email: "buyer@example.invalid", role: "BUYER" } });
       if (url.pathname === `/api/purchases/${order.id}` && request.method() === "GET")
         return route.fulfill({ json: { ...order, paymentAttempted } });
       if (url.pathname === `/api/payments/purchase/${order.id}` && request.method() === "GET")
