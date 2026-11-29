@@ -1,0 +1,48 @@
+name: Revisar plano imutável SorteX QA (sem aplicação)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Revisão offline; não cria backup, migra ou publica
+        required: true
+        type: choice
+        default: plan
+        options: [plan]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sortex-web-ios-qa-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: Verificar plano offline após aprovação manual do QA
+    if: >-
+      github.repository == 'blackwolfoficiall-glitch/SorteX' &&
+      github.ref == 'refs/heads/homologacao/web-ios-integrada' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.run_attempt == '1' &&
+      github.event.repository.private == false &&
+      inputs.mode == 'plan'
+    environment: sortex-web-ios-qa
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TZ: UTC
+      QA_REVIEW_MODE: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Testar que o executor não tem caminho de escrita
+        run: node --test .github/qa/review-isolated-qa-27.test.cjs
+      - name: Validar somente a fonte, os hashes e o plano
+        run: node .github/qa/review-isolated-qa-27.cjs --github-plan
