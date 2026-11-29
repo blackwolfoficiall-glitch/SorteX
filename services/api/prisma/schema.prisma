@@ -2436,6 +2436,7 @@ model Payment {
   organizer         User            @relation("PaymentOrganizer", fields: [organizerId], references: [id], onDelete: Restrict)
   events            PaymentEvent[]
   expirationReview PaymentExpirationReview?
+  campaignBlockReview BlockedPaymentReview?
   ledgerEntries     LedgerEntry[]
 
   @@unique([provider, providerPaymentId])
@@ -2471,6 +2472,22 @@ model PaymentReviewHeartbeat {
   lastStartedAt    DateTime?
   lastCompletedAt  DateTime?
   lastFailedAt     DateTime?
+}
+
+model BlockedPaymentReview {
+  paymentId  String    @id
+  phase      String
+  status     String    @default("PENDING")
+  blockedAt  DateTime?
+  auditAt    DateTime?
+  auditId    String?
+  revision   Int       @default(0)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @default(now()) @updatedAt
+  payment    Payment   @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([status, blockedAt])
+  @@index([phase, blockedAt])
 }
 
 model PaymentEvent {

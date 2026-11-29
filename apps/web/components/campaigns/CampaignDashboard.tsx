@@ -361,7 +361,12 @@ function CampaignCard({ campaign, busy, actionError, refresh, run, remove }: {
           </section>
         )}
 
-        {campaign.publicationBlocked === true && <p className={styles.notice}>Esta campanha não está visível ao público.</p>}
+        {campaign.publicationBlocked === true && <p className={styles.notice}>
+          Esta campanha não está visível ao público.{" "}
+          <Link className="underline" href={`/dashboard/campanhas/${campaign.id}/pagamentos-em-analise`}>
+            Ver pagamentos em análise por bloqueio
+          </Link>
+        </p>}
         {visible && (
           <div className={styles.publicLink}>
             <p>Link da campanha</p>
