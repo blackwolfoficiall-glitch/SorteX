@@ -1,4 +1,8 @@
 import {
+  campaignAdPauseCycle,
+  enqueueCampaignAdPauses,
+} from '../campaign-ad-pauses/campaign-ad-pause-queue';
+import {
   assertCampaignOperable,
   lockCampaignOperation,
   metadataObject,
@@ -517,6 +521,7 @@ export class AdminService {
           break;
         case 'BLOCK_PUBLICATION':
           data.publicationBlocked = true;
+          data.adPauseCycle = campaignAdPauseCycle(current);
           break;
         case 'UNBLOCK_PUBLICATION':
           data.publicationBlocked = false;
@@ -570,8 +575,15 @@ export class AdminService {
           );
         throw error;
       }
-      if (dto.action === 'BLOCK_PUBLICATION')
+      if (dto.action === 'BLOCK_PUBLICATION') {
         await this.holdBlockedCampaignOperations(tx, updated.id, admin.id);
+        await enqueueCampaignAdPauses(
+          tx,
+          updated.id,
+          updated.organizerId,
+          updated.adPauseCycle!,
+        );
+      }
       await this.audit(
         tx,
         'Campaign',
@@ -593,7 +605,7 @@ export class AdminService {
             title: 'Atualização da campanha',
             message:
               dto.action === 'BLOCK_PUBLICATION'
-                ? 'Esta campanha não está visível ao público.'
+                ? 'Esta campanha não está visível ao público. Confira as divulgações no SorteX Ads.'
                 : dto.action === 'UNBLOCK_PUBLICATION'
                   ? 'O bloqueio de publicação foi removido.'
                   : `A campanha ${current.title} recebeu a ação ${dto.action}.`,
@@ -604,6 +616,9 @@ export class AdminService {
               )
                 ? {}
                 : { reason: dto.reason }),
+              ...(dto.action === 'BLOCK_PUBLICATION'
+                ? { path: '/dashboard/ads' }
+                : {}),
             },
           },
         });
@@ -719,27 +734,6 @@ export class AdminService {
           },
         },
         update: {},
-      });
-    }
-    // Dispatch is effectively paused by its campaign guard, retaining any
-    // deliberate organizer status or scheduled work without recreating rows.
-    const external = await tx.sortexAdCampaign.findMany({
-      where: { campaignId, externalAdId: { not: null } },
-      select: { id: true },
-    });
-    for (const ad of external) {
-      const id = `blocked-campaign-ad-review:${ad.id}`;
-      await tx.auditLog.upsert({
-        where: { id },
-        update: {},
-        create: {
-          id,
-          entityType: 'SORTEX_AD',
-          entityId: ad.id,
-          action: 'CAMPAIGN_BLOCK_REMOTE_PAUSE_REVIEW',
-          actorUserId: adminId,
-          metadata: { campaignId, remotePauseConfirmed: false },
-        },
       });
     }
   }

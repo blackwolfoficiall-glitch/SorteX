@@ -1126,6 +1126,7 @@ model Campaign {
   isFeatured                     Boolean                   @default(false)
   purchasesBlocked               Boolean                   @default(false)
   publicationBlocked             Boolean                   @default(false)
+  adPauseCycle                   String?
   adminReviewStatus              String?
   adminNotes                     String?
   favorites                      BuyerFavorite[]
@@ -2222,6 +2223,8 @@ model SortexAdCampaign {
   externalAdSetId    String?
   externalCreativeId String?
   externalAdId       String?
+  activationFence    String?
+  activationUntil    DateTime?
   spent              Decimal            @default(0) @db.Decimal(16, 2)
   reach              Int                @default(0)
   impressions        Int                @default(0)
@@ -2235,9 +2238,46 @@ model SortexAdCampaign {
   campaign           Campaign           @relation(fields: [campaignId], references: [id], onDelete: Restrict)
   promotion          CampaignPromotion? @relation(fields: [promotionId], references: [id], onDelete: SetNull)
   events             SortexAdEvent[]
+  moderationPauses   CampaignAdPause[]
 
   @@index([organizerId, status, updatedAt])
   @@index([campaignId, status])
+}
+
+enum CampaignAdPauseStatus {
+  PENDING
+  PAUSED
+  MANUAL
+  FAILED
+}
+
+enum CampaignAdPauseChannel {
+  META
+  GOOGLE
+  YOUTUBE
+  TIKTOK
+}
+
+model CampaignAdPause {
+  id           String                  @id @default(uuid())
+  adId         String
+  cycle        String
+  channel      CampaignAdPauseChannel
+  externalAdId String?
+  status       CampaignAdPauseStatus   @default(PENDING)
+  attempts     Int                     @default(0)
+  nextAttempt  DateTime                @default(now())
+  lease        String?
+  leaseUntil   DateTime?
+  failure      String?
+  confirmedAt  DateTime?
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+  ad           SortexAdCampaign         @relation(fields: [adId], references: [id], onDelete: Restrict)
+
+  @@unique([adId, cycle, channel])
+  @@index([status, nextAttempt, leaseUntil])
+  @@index([adId, createdAt])
 }
 
 model SortexAdEvent {

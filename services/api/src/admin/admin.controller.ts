@@ -1,3 +1,4 @@
+import { CampaignAdPausesService } from '../campaign-ad-pauses/campaign-ad-pauses.service';
 import {
   Body,
   Controller,
@@ -54,6 +55,7 @@ export class AdminController {
   constructor(
     private readonly admin: AdminService,
     private readonly settings: PlatformSettingsService,
+    private readonly adPauses: CampaignAdPausesService,
   ) {}
   @Get('dashboard') dashboard(@Query() q: AdminListDto) {
     return this.admin.dashboard(q);
@@ -215,6 +217,12 @@ export class AdminController {
   @AdminPermissions(AdminPermission.CAMPAIGNS_REVIEW)
   campaigns(@Query() q: CampaignListDto) {
     return this.admin.campaigns(q);
+  }
+  @Get('campaign-ad-pauses')
+  @AdminPermissions(AdminPermission.CAMPAIGNS_REVIEW)
+  @Header('Cache-Control', 'private, no-store')
+  campaignAdPauses() {
+    return this.adPauses.list();
   }
   @Get('campaigns/:id')
   @AdminPermissions(AdminPermission.CAMPAIGNS_REVIEW)

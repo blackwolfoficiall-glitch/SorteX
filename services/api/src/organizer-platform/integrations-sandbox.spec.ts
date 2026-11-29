@@ -59,13 +59,11 @@ describe('Free staging never calls paid integrations', () => {
       $queryRaw: jest.fn().mockResolvedValue([{ publicationBlocked: false }]),
       $transaction: jest.fn((callback) => callback(prisma)),
       sortexAdCampaign: {
-        findFirst: jest
-          .fn()
-          .mockResolvedValue({
-            id: 'ad-test',
-            campaignId: 'c1',
-            campaign: { publicationBlocked: false },
-          }),
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'ad-test',
+          campaignId: 'c1',
+          campaign: { publicationBlocked: false },
+        }),
         update: jest.fn().mockResolvedValue({ id: 'ad-test' }),
       },
       organizerIntegration: {
@@ -78,6 +76,7 @@ describe('Free staging never calls paid integrations', () => {
     };
     const result = await new MetaAdsService(
       prisma as unknown as PrismaService,
+      {} as ConstructorParameters<typeof MetaAdsService>[1],
     ).publish(user, 'ad-test');
     expect(result).toMatchObject({ sandbox: true });
     expect(fetch).not.toHaveBeenCalled();

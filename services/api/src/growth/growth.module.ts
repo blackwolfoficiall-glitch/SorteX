@@ -1,3 +1,4 @@
+import { CampaignAdPausesModule } from '../campaign-ad-pauses/campaign-ad-pauses.module';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import {
@@ -13,7 +14,7 @@ import { AdvisorModelService } from './advisor-model.service';
 import { MetaAdsService } from './meta-ads.service';
 import { AiUsageQuotaService } from './ai-usage-quota.service';
 @Module({
-  imports: [PrismaModule],
+  imports: [PrismaModule, CampaignAdPausesModule],
   controllers: [
     PromotionsController,
     PromotionQuoteController,
