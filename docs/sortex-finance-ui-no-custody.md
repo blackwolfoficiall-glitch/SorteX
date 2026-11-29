@@ -16,11 +16,11 @@ A SorteX hospeda campanhas. O participante paga ao organizador pelo gateway. Ven
 | Admin: painel, organizações, gerenciamento financeiro | Mantém histórico protegido em modo de leitura e consulta/exportação autorizadas. Remove ações de custódia e cartões que insinuavam conta ou liquidação. `paymentsBlocked` continua no contrato e é apresentado como restrição de novos pedidos. |
 | Afiliados | Comissão como registro, pagamento fora da SorteX e sem botões para pagar/liberar. Mantém afiliações, atribuição, programas, materiais e consulta. |
 
-Quatro componentes sem referências reais foram removidos: cartão de carteira do comprador, painel financeiro demonstrativo, KPIs demonstrativos e seletor legado de recebimento. A sidebar legada perdeu seu bloco de valor fictício.
+Cinco componentes sem referências reais foram removidos: cartões legados de carteira do comprador e do dashboard (o segundo já vazio), painel financeiro demonstrativo, KPIs demonstrativos e seletor legado de recebimento. A sidebar legada perdeu seu bloco de valor fictício.
 
 ## Contratos legados
 
-As mutações de payout, ajuste manual, conta contábil e comissão retornam 410 pelos controllers sem alterar as permissões nem a capacidade de leitura. Consultas do financeiro e painéis de afiliados deixaram de abrir conta, liberar saldo ou mudar elegibilidade em segundo plano. Métodos históricos e registros não foram excluídos. Sem configuração, deploy ou teste com gateway real.
+As mutações de payout, ajuste manual, conta contábil e comissão retornam 410 pelos controllers, com bloqueio antecipado nos proxies Web, sem alterar as permissões nem a capacidade de leitura. Consultas do financeiro e painéis de afiliados deixaram de abrir conta, liberar saldo ou mudar elegibilidade em segundo plano. Métodos históricos e registros não foram excluídos. Sem configuração, deploy ou teste com gateway real.
 
 Os termos de custódia podem existir em dados históricos, nomes de campos/rotas legadas, esquema, fixtures e documentação. Essas ocorrências não reativam as operações e não são indicadores apresentados ao organizador ou comprador.
 

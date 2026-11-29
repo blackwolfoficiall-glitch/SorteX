@@ -71,6 +71,6 @@ test.describe('financeiro administrativo', () => {
       await page.getByRole('tab', { name }).click();
       await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
     }
-    await expect(page.getByText('Conciliado')).toBeVisible();
+    await expect(page.getByText('Totais internos iguais')).toBeVisible();
   });
 });

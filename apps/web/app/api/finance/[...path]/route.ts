@@ -1,9 +1,11 @@
+import { legacyFinanceWriteResponse } from "@/lib/finance/legacy-action";
 import { authenticatedApiFetch } from "@/lib/auth/server";
 async function proxy(
   request: Request,
   { params }: { params: Promise<{ path: string[] }> },
 ) {
   const { path } = await params;
+  const stopped = legacyFinanceWriteResponse(request.method, `/finance/${path.join("/")}`); if (stopped) return stopped;
   const query = new URL(request.url).search;
   const body = ["GET", "HEAD"].includes(request.method)
     ? undefined
