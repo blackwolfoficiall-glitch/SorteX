@@ -143,6 +143,47 @@ describe('DrawsService winner lookup', () => {
     expect(prisma.ticket.findFirst).not.toHaveBeenCalled();
   });
 
+  it('não usa uma execução pendente cuja extração sumiu ou mudou após a prévia', async () => {
+    const { prisma, service } = setup();
+    prisma.campaign.findUnique.mockResolvedValue(campaign());
+    const draw = {
+      status: 'PENDING_CONFIRMATION',
+      auditHashVersion: 2,
+      normalizedWinningNumber: '54873',
+      resultSnapshot: {
+        lottery: {
+          extractionNumber: '12345',
+          drawDate: '2026-11-12T14:00:00.000Z',
+          prizes: ['12345', '23456', '34567', '45678', '56789'],
+        },
+      },
+    };
+    prisma.campaignDraw.findUnique.mockResolvedValueOnce({
+      ...draw,
+      lotteryDrawId: null,
+    });
+    await expect(
+      service.lookupAutomaticWinner('campaign-1', user),
+    ).rejects.toBeInstanceOf(ConflictException);
+    prisma.campaignDraw.findUnique.mockResolvedValueOnce({
+      ...draw,
+      lotteryDrawId: 'fixture-lottery',
+    });
+    prisma.lotteryDraw.findFirst.mockResolvedValueOnce({
+      extractionNumber: '12345',
+      drawDate: new Date('2026-11-12T14:00:00.000Z'),
+      firstPrize: '00001',
+      secondPrize: '23456',
+      thirdPrize: '34567',
+      fourthPrize: '45678',
+      fifthPrize: '56789',
+    });
+    await expect(
+      service.lookupAutomaticWinner('campaign-1', user),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(prisma.ticket.findFirst).not.toHaveBeenCalled();
+  });
+
   it('calcula automaticamente com o motor publicado sem persistir sorteio', async () => {
     const { prisma, engine, service } = setup();
     prisma.campaign.findUnique.mockResolvedValue(campaign());

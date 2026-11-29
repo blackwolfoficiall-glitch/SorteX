@@ -484,18 +484,15 @@ export class DrawsService {
     const verification = randomBytes(8).toString('hex').toUpperCase();
     return this.prisma.$transaction(async (tx) => {
       assertCampaignOperable(await lockCampaignOperation(tx, id));
+      if (draw.auditHashVersion !== null && !draw.lotteryDrawId)
+        throw new ConflictException(
+          'A extração da apuração não foi encontrada. Revise antes de confirmar.',
+        );
       if (draw.lotteryDrawId) {
         await lockLottery(tx, draw.lotteryDrawId);
         const lottery = await trustedLottery(tx, draw.lotteryDrawId);
-        const proof = (snapshot.lottery ?? {}) as Record<string, unknown>;
-        if (
-          proof.extractionNumber !== lottery.extractionNumber ||
-          proof.drawDate !== lottery.drawDate.toISOString() ||
-          JSON.stringify(proof.prizes) !== JSON.stringify(this.prizes(lottery))
-        )
-          throw new ConflictException(
-            'A extração mudou após a prévia da apuração. Revise o resultado.',
-          );
+        if (draw.auditHashVersion !== null)
+          this.assertSameLotterySnapshot(snapshot.lottery, lottery);
       }
       const ticket = await tx.ticket.findFirst({
         where: { id: ticketId, campaignId: id, status: TicketStatus.SOLD },
@@ -627,11 +624,22 @@ export class DrawsService {
     let calculatedNumber: number;
     let lotteryDrawId: string | null = existing?.lotteryDrawId ?? null;
     if (existing) {
-      if (
-        existing.status !== CampaignDrawStatus.CONFIRMED &&
-        existing.lotteryDrawId
-      )
-        await trustedLottery(this.prisma, existing.lotteryDrawId);
+      if (existing.status !== CampaignDrawStatus.CONFIRMED) {
+        if (existing.auditHashVersion !== null && !existing.lotteryDrawId)
+          throw new ConflictException(
+            'A extração da apuração não foi encontrada.',
+          );
+        if (existing.lotteryDrawId) {
+          const lottery = await trustedLottery(
+            this.prisma,
+            existing.lotteryDrawId,
+          );
+          if (existing.auditHashVersion !== null) {
+            const result = existing.resultSnapshot as Record<string, unknown>;
+            this.assertSameLotterySnapshot(result.lottery, lottery);
+          }
+        }
+      }
       calculatedNumber = Number(existing.normalizedWinningNumber);
     } else {
       const endOfDrawDay = campaign.drawDate
@@ -1075,6 +1083,21 @@ export class DrawsService {
           : null,
       },
     };
+  }
+
+  private assertSameLotterySnapshot(
+    saved: unknown,
+    lottery: Awaited<ReturnType<typeof trustedLottery>>,
+  ) {
+    const proof = (saved ?? {}) as Record<string, unknown>;
+    if (
+      proof.extractionNumber !== lottery.extractionNumber ||
+      proof.drawDate !== lottery.drawDate.toISOString() ||
+      JSON.stringify(proof.prizes) !== JSON.stringify(this.prizes(lottery))
+    )
+      throw new ConflictException(
+        'A extração mudou após a prévia da apuração. Revise o resultado.',
+      );
   }
 
   private async loadExecution(
