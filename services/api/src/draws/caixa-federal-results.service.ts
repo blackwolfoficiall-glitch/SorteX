@@ -5,9 +5,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { setTimeout } from 'node:timers/promises';
 
 export const CAIXA_FEDERAL_ENDPOINT =
   'https://servicebus2.caixa.gov.br/portaldeloterias/api/federal';
+export const CAIXA_MAX_ATTEMPTS = 3;
 const MAX_BODY_BYTES = 64 * 1024;
 const CAIXA_RESPONSE_ERROR =
   'A resposta da CAIXA não corresponde ao formato validado da Loteria Federal. Não foi importada.';
@@ -26,33 +28,46 @@ export class CaixaFederalResultsService {
       );
 
     const sourceUrl = `${CAIXA_FEDERAL_ENDPOINT}/${extractionNumber}`;
-    let rawResponse: Buffer;
+    for (let attempt = 1; attempt <= CAIXA_MAX_ATTEMPTS; attempt++) {
+      // Only transport failures are retried. A definitive 4xx or an invalid
+      // payload never becomes a result or triggers an automatic manual record.
+      const rawResponse = await this.tryDownload(sourceUrl);
+      if (rawResponse) {
+        return {
+          ...parseCaixaFederalResponse(rawResponse, extractionNumber),
+          sourceUrl,
+          sourceDocumentHash: createHash('sha256')
+            .update(rawResponse)
+            .digest('hex'),
+        };
+      }
+      if (attempt < CAIXA_MAX_ATTEMPTS)
+        await setTimeout(150 * 2 ** (attempt - 1));
+    }
+    throw new BadGatewayException(
+      'A CAIXA não respondeu após três tentativas. Nada foi importado. Cadastre a extração manualmente para revisão por outra pessoa.',
+    );
+  }
+
+  private async tryDownload(sourceUrl: string): Promise<Buffer | null> {
     try {
       const response = await fetch(sourceUrl, {
         headers: { Accept: 'application/json' },
         redirect: 'error',
         signal: AbortSignal.timeout(8_000),
       });
-      if (!response.ok)
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        if (response.status === 429 || response.status >= 500) return null;
         throw new BadGatewayException(
-          'A CAIXA não retornou a extração solicitada. Nada foi importado.',
+          'A CAIXA não retornou a extração solicitada. Nada foi importado. Cadastre manualmente para revisão por outra pessoa.',
         );
-
-      rawResponse = await this.readBody(response);
+      }
+      return await this.readBody(response);
     } catch (error) {
       if (error instanceof BadGatewayException) throw error;
-      throw new BadGatewayException(
-        'Não foi possível consultar a CAIXA. Nada foi importado.',
-      );
+      return null;
     }
-
-    return {
-      ...parseCaixaFederalResponse(rawResponse, extractionNumber),
-      sourceUrl,
-      sourceDocumentHash: createHash('sha256')
-        .update(rawResponse)
-        .digest('hex'),
-    };
   }
 
   private async readBody(response: Response) {

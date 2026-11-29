@@ -77,15 +77,17 @@ export default function PublicCampaignView({
       return;
     }
     if (!slug) {
-      queueMicrotask(() => setError("Campanha não encontrada."));
+      queueMicrotask(() => setError("Campanha indisponível"));
       return;
     }
     let active = true;
     fetch(`/api/public/campaigns/${slug}`, { cache: "no-store" })
       .then(async (response) => {
+        if (response.status === 404 || response.status === 410) throw new Error("Campanha indisponível");
         const payload = await response.json();
         if (!response.ok)
           throw new Error(payload.message || "Campanha não encontrada.");
+        if (payload.publicationBlocked === true) throw new Error("Campanha indisponível");
         return payload as Campaign;
       })
       .then((item) => {
@@ -120,12 +122,17 @@ export default function PublicCampaignView({
       inFlight = true;
       try {
         const response = await fetch(`/api/public/campaigns/${slug}`, { cache: "no-store" });
-        if (response.status === 404 && active) {
+        if ((response.status === 404 || response.status === 410) && active) {
           setCampaign(null);
-          setError("Campanha não encontrada.");
+          setFoundResults([]);
+          setError("Campanha indisponível");
         } else if (response.ok) {
           const payload = await response.json() as Campaign;
-          if (active) {
+          if (active && payload.publicationBlocked === true) {
+            setCampaign(null);
+            setFoundResults([]);
+            setError("Campanha indisponível");
+          } else if (active) {
             setCampaign(payload);
             setError("");
           }
@@ -273,7 +280,9 @@ export default function PublicCampaignView({
   if (error)
     return (
       <main className="flex min-h-screen items-center justify-center bg-zinc-50 p-6 text-center text-red-700">
-        {error}
+        {error === "Campanha indisponível" ? (
+          <div><h1>Campanha indisponível</h1><p>Esta campanha não está disponível no momento.</p></div>
+        ) : error}
       </main>
     );
   if (!campaign)
@@ -824,14 +833,22 @@ export default function PublicCampaignView({
         {(campaign.shortDescription ||
           campaign.mainPrizeDescription ||
           campaign.regulation ||
+          campaign.authorizationNumber ||
           drawRule) && (
           <div id="regulamento" className="scroll-mt-24">
             <Card className="overflow-hidden">
-              <details className="group p-5 sm:p-7">
+              <details className="group p-5 sm:p-7" open={campaign.authorizationNumber ? true : undefined}>
                 <summary className="flex cursor-pointer list-none items-center justify-between text-xl font-black">
                   Descrição e regulamento{" "}
                   <ChevronDown className="transition group-open:rotate-180" />
                 </summary>
+                {campaign.authorizationNumber && (
+                  <dl className="mt-5 rounded-xl border p-4">
+                    <dt className="font-bold">Número de autorização</dt>
+                    <dd className="break-all">{campaign.authorizationNumber}</dd>
+                    <dd className="mt-1 text-sm">Número informado pelo organizador</dd>
+                  </dl>
+                )}
                 <div className="mt-6 grid gap-5 md:grid-cols-2">
                   {campaign.shortDescription && (
                     <TextBlock

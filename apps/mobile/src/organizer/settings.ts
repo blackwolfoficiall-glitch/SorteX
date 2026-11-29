@@ -4,10 +4,27 @@ export const organizerSettingsSections = [
   { id: "profile", title: "Perfil", description: "Dados da conta e slogan opcional da sua marca." },
   { id: "plan", title: "Meu plano", description: "Plano atual, benefícios e consumo de campanhas." },
   { id: "legal", title: "Central Jurídica", description: "Documentos publicados, aceites e solicitações registradas." },
-  { id: "brand", title: "Personalização", description: "Identidade, aparência, layout e templates: edição completa fora deste app." },
-  { id: "domain", title: "Domínio próprio", description: "DNS, HTTPS e status do domínio: gestão não disponível no app." },
-  { id: "social", title: "Redes sociais e comunidades", description: "Links, grupos, canais e ordem de exibição: gestão não disponível no app." },
+  { id: "brand", title: "Personalização", description: "Edite a identidade e a aparência das suas campanhas." },
+  { id: "domain", title: "Domínio próprio", description: "Use um endereço próprio para suas campanhas." },
+  { id: "social", title: "Redes sociais e comunidades", description: "Organize os links, grupos e canais exibidos nas campanhas." },
 ] as const;
+const featureNumber = new Intl.NumberFormat("pt-BR");
+const featureOptions: Readonly<Record<string, string>> = {
+  NONE: "Não incluída", BASIC: "Básica", STANDARD: "Padrão", ADVANCED: "Avançada", FULL: "Completa",
+};
+export function formatPlanFeature(item: { id?: string; name: string; value: string | number | boolean }) {
+  const { name, value } = item;
+  if (typeof value === "boolean") {
+    if (!value) return "Não incluído";
+    return /\bCRM\b/i.test(name) ? "Incluído · ainda não disponível no app" : "Incluído";
+  }
+  if (typeof value === "number") return featureNumber.format(value);
+  const trimmed = value.trim();
+  if (Object.hasOwn(featureOptions, trimmed)) return featureOptions[trimmed]!;
+  if (/^[0-9]+$/.test(trimmed) && Number.isSafeInteger(Number(trimmed))) return featureNumber.format(Number(trimmed));
+  return /^[A-Z_]{2,}$/.test(trimmed) ? "Consulte no painel web" : trimmed;
+}
+
 export const organizerSettingsPaths = {
   plan: "/plans/me", documents: "/legal/public", acceptances: "/legal/acceptances/me", requests: "/legal/data-requests/me",
 } as const;

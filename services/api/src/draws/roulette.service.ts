@@ -1,4 +1,8 @@
 import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
+import {
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -44,6 +48,8 @@ export class RouletteService {
 
   async buyerStatus(campaignId: string, buyerId: string) {
     const campaign = await this.campaignWithConfig(campaignId);
+    if (campaign.publicationBlocked)
+      throw new NotFoundException('Campanha indisponível.');
     const config = this.config(campaign.customization?.configuration);
     const purchases = await this.prisma.purchase.findMany({
       where: { campaignId, buyerId, status: PurchaseStatus.PAID },
@@ -76,6 +82,7 @@ export class RouletteService {
   async spin(campaignId: string, buyerId: string) {
     return this.prisma.$transaction(
       async (tx) => {
+        assertCampaignOperable(await lockCampaignOperation(tx, campaignId));
         const campaign = await tx.campaign.findUnique({
           where: { id: campaignId },
           include: { customization: true },

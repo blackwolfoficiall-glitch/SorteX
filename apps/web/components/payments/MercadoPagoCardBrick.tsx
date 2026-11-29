@@ -37,11 +37,13 @@ export default function MercadoPagoCardBrick({
   amount,
   enabled,
   onPayment,
+  onAttempt,
 }: {
   purchaseId: string;
   amount: number;
   enabled: boolean;
   onPayment: (payment: Payment) => void;
+  onAttempt: () => void;
 }) {
   const [sdkReady, setSdkReady] = useState(false);
   const [error, setError] = useState("");
@@ -87,6 +89,7 @@ export default function MercadoPagoCardBrick({
                 ) {
                   throw new Error("Tokenização do cartão incompleta.");
                 }
+                onAttempt();
                 const payment = await createCardPayment({
                   purchaseId,
                   cardToken: formData.token,
@@ -113,7 +116,7 @@ export default function MercadoPagoCardBrick({
       controller.current?.unmount();
       controller.current = null;
     };
-  }, [amount, enabled, onPayment, purchaseId, sdkReady]);
+  }, [amount, enabled, onAttempt, onPayment, purchaseId, sdkReady]);
 
   return (
     <div>

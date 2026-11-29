@@ -3,7 +3,6 @@ import { Children, type FormEvent, useCallback, useEffect, useState } from "reac
 import PremiumScope from "@/components/premium/PremiumScope";
 import styles from "./affiliates-premium.module.css";
 import {
-  Check,
   Clipboard,
   Link2,
   LoaderCircle,
@@ -21,7 +20,6 @@ import {
   affiliates,
   approveAffiliate,
   cancelInvite,
-  commissionAction,
   createProgram,
   inviteAffiliate,
   organizerAffiliateDashboard,
@@ -61,9 +59,9 @@ const status: Record<string, string> = {
   PENDING: "Aguardando aprovação",
   SUSPENDED: "Suspenso",
   INACTIVE: "Cancelado",
-  APPROVED: "Aguardando liberação",
-  AVAILABLE: "Liberada",
-  PAID: "Paga",
+  APPROVED: "Comissão registrada",
+  AVAILABLE: "Elegível no histórico",
+  PAID: "Pagamento externo registrado",
   CANCELLED: "Cancelada",
   REVERSED: "Estornada",
 };
@@ -206,8 +204,7 @@ export function AffiliatesCenter() {
       </header>
       {message && <p role="status" className={styles.notice}>{message}</p>}
       <div className={styles.notice}>
-        <strong>Repasses automáticos indisponíveis.</strong>{" "}
-        A SorteX registra o controle das comissões. Marcar uma comissão como paga não transfere dinheiro.
+        A SorteX registra as comissões. O pagamento, se devido, é feito diretamente pelo organizador.
       </div>
 
       <div className={styles.sectionPicker}>
@@ -318,7 +315,7 @@ export function AffiliatesCenter() {
                   }
                 />
               </Field>
-              <Field label="Liberação (dias)">
+              <Field label="Prazo de elegibilidade (dias)">
                 <input
                   type="number"
                   className={input}
@@ -598,29 +595,8 @@ export function AffiliatesCenter() {
               key={c.id}
               title={c.affiliate.name}
               subtitle={`${c.conversion.campaign.title} · ${money(Number(c.amount))}`}
-              badge={c.status === "PAID" ? "Pagamento manual registrado" : (status[c.status] || c.status)}
-            >
-              {c.status === "APPROVED" && (
-                <button
-                  onClick={() =>
-                    confirm("Confirmar liberação manual?") &&
-                    void commissionAction(c.id, "release").then(load)
-                  }
-                >
-                  <Check size={16} /> Liberar
-                </button>
-              )}
-              {c.status === "AVAILABLE" && (
-                <button
-                  onClick={() =>
-                    confirm("Confirmar pagamento realizado fora da SorteX?") &&
-                    void commissionAction(c.id, "pay").then(load)
-                  }
-                >
-                  <Check size={16} aria-hidden="true" /> Registrar pagamento externo
-                </button>
-              )}
-            </Row>
+              badge={c.status === "PAID" ? "Pagamento externo registrado" : (status[c.status] || c.status)}
+            />
           ))}
         </List>
       )}
@@ -650,8 +626,8 @@ function SummaryView({ summary }: { summary: AffiliateSummary }) {
     ["Reservas atribuídas pendentes", summary.attributedReservations],
     ["Vendas aprovadas", summary.approvedSales],
     ["Comissões estimadas", money(summary.estimatedCommissions)],
-    ["Comissões liberadas", money(summary.availableCommissions)],
-    ["Pagamentos manuais registrados", money(summary.paidCommissions)],
+    ["Comissões elegíveis no histórico", money(summary.availableCommissions)],
+    ["Pagamentos externos registrados", money(summary.paidCommissions)],
   ];
   return (
     <section aria-labelledby="affiliate-summary" className={styles.summary}>
@@ -664,7 +640,7 @@ function SummaryView({ summary }: { summary: AffiliateSummary }) {
           <p><Ticket size={18} aria-hidden="true" /> Valor bruto das atribuições</p>
           <strong>{money(summary.generatedRevenue)}</strong>
         </div>
-        <p>Inclui atribuições de todos os status. Não é receita líquida nem saldo disponível.</p>
+        <p>Inclui atribuições de todos os status. Não comprova recebimento pelo organizador.</p>
       </div>
       <dl className={styles.stats}>
         {cards.map(([label, value]) => (

@@ -22,7 +22,7 @@ isolated('Organizer dashboard snapshots with isolated PostgreSQL', () => {
   let base: string;
   const saved = new Map<string, string | undefined>();
   const password = randomBytes(18).toString('hex');
-  const version = randomUUID();
+  const version = randomBytes(20).toString('hex');
 
   beforeAll(async () => {
     const url = new URL(database!);
@@ -460,6 +460,129 @@ isolated('Organizer dashboard snapshots with isolated PostgreSQL', () => {
       summary: { grossRevenue: 5, participants: 1 },
       revenueHistory: [{ date: '2018-01-15', revenue: 5 }],
     });
+    const getExtended = async (
+      start: string,
+      end: string,
+      timezone: string,
+      groupBy: string,
+    ) => {
+      const search = new URLSearchParams({ start, end, timezone, groupBy });
+      const response = await fetch(`${path}?${search}`, { headers });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      return await response.json();
+    };
+    await prisma!.purchase.createMany({
+      data: [
+        // Both first sales occur on October 31 in São Paulo, but November 1 UTC.
+        purchase(c1.id, buyer.id, '2026-11-01T01:30:00.000Z', 1, '12.25'),
+        purchase(c1.id, buyer.id, '2026-11-01T02:59:59.999Z', 2, '7.75'),
+        // Midnight is the first sale in the November civil bucket.
+        purchase(c2.id, repeat.id, '2026-11-01T03:00:00.000Z', 3, '30.00'),
+        purchase(c2.id, buyer.id, '2026-11-03T02:59:59.999Z', 4, '10.00'),
+        purchase(
+          otherCampaign.id,
+          buyer.id,
+          '2026-11-01T01:30:00.000Z',
+          10,
+          '999.00',
+        ),
+        purchase(c1.id, buyer.id, '2020-11-01T04:10:00.000Z', 1, '11.00'),
+        purchase(c1.id, repeat.id, '2020-11-01T05:10:00.000Z', 2, '22.00'),
+      ],
+    });
+    const range = {
+      start: '2026-10-30',
+      end: '2026-11-03',
+      timeZone: 'America/Sao_Paulo',
+      startAt: '2026-10-30T00:00:00.000-03:00',
+      endAt: '2026-11-03T23:59:59.999-03:00',
+    };
+    const sales = {
+      grossRevenue: 60,
+      soldTickets: 10,
+      participants: 2,
+      averageTicket: 15,
+      paidOrders: 4,
+    };
+    expect(
+      await getExtended(range.start, range.end, range.timeZone, 'day'),
+    ).toEqual({
+      version: 2,
+      period: { ...range, groupBy: 'day' },
+      summary: sales,
+      revenueHistory: [
+        { date: '2026-10-30', revenue: 0 },
+        { date: '2026-10-31', revenue: 20 },
+        { date: '2026-11-01', revenue: 30 },
+        { date: '2026-11-02', revenue: 10 },
+        { date: '2026-11-03', revenue: 0 },
+      ],
+    });
+    expect(
+      await getExtended(range.start, range.end, range.timeZone, 'month'),
+    ).toEqual({
+      version: 2,
+      period: { ...range, groupBy: 'month' },
+      summary: sales,
+      revenueHistory: [
+        { date: '2026-10-01', revenue: 20 },
+        { date: '2026-11-01', revenue: 40 },
+      ],
+    });
+    expect(
+      await getExtended('2026-10-30', '2026-10-30', range.timeZone, 'day'),
+    ).toMatchObject({
+      summary: {
+        grossRevenue: 0,
+        soldTickets: 0,
+        participants: 0,
+        averageTicket: 0,
+        paidOrders: 0,
+      },
+      revenueHistory: [{ date: '2026-10-30', revenue: 0 }],
+    });
+    expect(
+      await getExtended('2018-01-15', '2018-01-15', range.timeZone, 'day'),
+    ).toMatchObject({
+      period: {
+        startAt: '2018-01-15T00:00:00.000-02:00',
+        endAt: '2018-01-15T23:59:59.999-02:00',
+      },
+      summary: { grossRevenue: 5 },
+    });
+    expect(
+      await getExtended('2020-11-01', '2020-11-01', 'America/Havana', 'day'),
+    ).toMatchObject({
+      period: {
+        startAt: '2020-11-01T00:00:00.000-04:00',
+        endAt: '2020-11-01T23:59:59.999-05:00',
+      },
+      summary: {
+        grossRevenue: 33,
+        soldTickets: 3,
+        participants: 2,
+        averageTicket: 16.5,
+        paidOrders: 2,
+      },
+    });
+    const badZone = await fetch(path + dates + '&timezone=America/NotAZone', {
+      headers,
+    });
+    expect(badZone.status).toBe(400);
+    expect(await badZone.json()).toMatchObject({
+      message: expect.stringContaining('Fuso horário inválido'),
+    });
+    expect(
+      (await fetch(path + dates + '&groupBy=week', { headers })).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(path + dates + '&timezone=UTC&timezone=America/Sao_Paulo', {
+          headers,
+        })
+      ).status,
+    ).toBe(400);
     expect((await fetch(path + dates)).status).toBe(401);
     expect((await fetch(path + dates, { headers: buyerHeaders })).status).toBe(
       403,

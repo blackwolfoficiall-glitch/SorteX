@@ -1,4 +1,8 @@
 import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
+import {
   BadRequestException,
   ConflictException,
   Injectable,
@@ -38,7 +42,12 @@ export class InstantPrizeDetectionService {
           campaign: { include: { instantPrizes: true } },
         },
       });
-      if (!purchase) return [];
+      if (
+        !purchase ||
+        (await lockCampaignOperation(tx, purchase.campaignId))
+          .publicationBlocked
+      )
+        return [];
       const sold = purchase.tickets.filter(
         (t) => t.status === TicketStatus.SOLD,
       );
@@ -668,12 +677,18 @@ export class InstantPrizeDetectionService {
           'A cota está vendida ou reservada e não pode ser reativada.',
         );
     }
-    const updated = await this.prisma.campaignInstantPrize.update({
-      where: { id },
-      data: {
-        status,
-        deliveredAt: action === 'deliver' ? new Date() : undefined,
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (action === 'deliver' || action === 'reactivate')
+        assertCampaignOperable(
+          await lockCampaignOperation(tx, current.campaignId),
+        );
+      return tx.campaignInstantPrize.update({
+        where: { id },
+        data: {
+          status,
+          deliveredAt: action === 'deliver' ? new Date() : undefined,
+        },
+      });
     });
     await this.audit(
       user,
@@ -748,12 +763,12 @@ export class InstantPrizeDetectionService {
       : 'Não informado';
   }
   async publicResults(slug: string) {
-    const visibleCampaign = { slug, status: publicCampaignResultStatus() };
+    const visibleCampaign = { slug, status: publicCampaignResultStatus(), publicationBlocked: false };
     const campaign = await this.prisma.campaign.findFirst({
       where: visibleCampaign,
       select: { id: true },
     });
-    if (!campaign) throw new NotFoundException('Campanha não encontrada.');
+    if (!campaign) throw new NotFoundException('Campanha indisponível');
 
     const items = await this.prisma.instantPrizeResult.findMany({
       where: {

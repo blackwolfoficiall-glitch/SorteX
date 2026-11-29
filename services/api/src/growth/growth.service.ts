@@ -1,3 +1,7 @@
+import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
 import { campaignSalesBlockMessage } from '../campaigns/campaign-sales-window';
 import {
   BadRequestException,
@@ -471,7 +475,11 @@ export class GrowthService {
   }
   async quote(d: PromotionQuoteDto) {
     const campaign = await this.prisma.campaign.findFirst({
-      where: { id: d.campaignId, status: CampaignStatus.PUBLISHED },
+      where: {
+        id: d.campaignId,
+        status: CampaignStatus.PUBLISHED,
+        publicationBlocked: false,
+      },
       include: { promotions: true },
     });
     if (!campaign) throw new NotFoundException('Campanha não encontrada.');
@@ -983,28 +991,57 @@ export class GrowthService {
     )
       throw new BadRequestException('Pause a divulgação antes de editar.');
     await this.campaign(d.campaignId, user.id);
-    const ad = await this.prisma.sortexAdCampaign.update({
-      where: { id },
-      data: {
-        campaignId: d.campaignId,
-        promotionId: d.promotionId,
-        name: d.name,
-        objective: d.objective,
-        channels: d.channels,
-        audience: d.audience as Prisma.InputJsonValue,
-        location: d.location as Prisma.InputJsonValue,
-        budgetType: d.budgetType,
-        budget: new Prisma.Decimal(d.budget),
-        creative: d.creative as Prisma.InputJsonValue,
-        startsAt: d.startsAt ? new Date(d.startsAt) : null,
-        endsAt: d.endsAt ? new Date(d.endsAt) : null,
-      },
+    const ad = await this.prisma.$transaction(async (tx) => {
+      for (const campaignId of [
+        ...new Set([current.campaignId, d.campaignId]),
+      ].sort())
+        await lockCampaignOperation(tx, campaignId);
+      const existing = await tx.sortexAdCampaign.findFirst({
+        where: { id, campaignId: current.campaignId, organizerId: user.id },
+        select: {
+          externalAdId: true,
+          activationUntil: true,
+          status: true,
+          _count: { select: { moderationPauses: true } },
+        },
+      });
+      if (!existing) throw new NotFoundException('Divulgação não encontrada.');
+      if (existing.activationUntil && existing.activationUntil > new Date())
+        throw new BadRequestException(
+          'Uma atualização do anúncio ainda está em andamento.',
+        );
+      if (existing.status !== 'DRAFT' && existing.status !== 'PAUSED')
+        throw new BadRequestException('Pause a divulgação antes de editar.');
+      if (
+        current.campaignId !== d.campaignId &&
+        (existing.externalAdId || existing._count.moderationPauses)
+      )
+        throw new BadRequestException(
+          'Esta divulgação já está vinculada a uma campanha.',
+        );
+      return tx.sortexAdCampaign.update({
+        where: { id },
+        data: {
+          campaignId: d.campaignId,
+          promotionId: d.promotionId,
+          name: d.name,
+          objective: d.objective,
+          channels: d.channels,
+          audience: d.audience as Prisma.InputJsonValue,
+          location: d.location as Prisma.InputJsonValue,
+          budgetType: d.budgetType,
+          budget: new Prisma.Decimal(d.budget),
+          creative: d.creative as Prisma.InputJsonValue,
+          startsAt: d.startsAt ? new Date(d.startsAt) : null,
+          endsAt: d.endsAt ? new Date(d.endsAt) : null,
+        },
+      });
     });
     await this.audit(user, 'SORTEX_AD_UPDATED', id);
     return this.adNumbers(ad);
   }
   async adAction(user: AuthenticatedUser, id: string, action: string) {
-    await this.ownedAd(user, id);
+    const ad = await this.ownedAd(user, id);
     const status =
       action === 'activate'
         ? SortexAdStatus.SANDBOX_ACTIVE
@@ -1014,9 +1051,10 @@ export class GrowthService {
             ? SortexAdStatus.ENDED
             : null;
     if (!status) throw new BadRequestException('Ação inválida.');
-    const updated = await this.prisma.sortexAdCampaign.update({
-      where: { id },
-      data: { status },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (action === 'activate')
+        assertCampaignOperable(await lockCampaignOperation(tx, ad.campaignId));
+      return tx.sortexAdCampaign.update({ where: { id }, data: { status } });
     });
     await this.audit(user, `SORTEX_AD_${action.toUpperCase()}`, id);
     return this.adNumbers(updated);
@@ -1052,59 +1090,91 @@ export class GrowthService {
       throw new BadRequestException(
         'Apenas rascunhos ou divulgações canceladas podem ser excluídos.',
       );
-    return this.prisma.sortexAdCampaign.delete({ where: { id } });
+    return this.prisma.$transaction(async (tx) => {
+      await lockCampaignOperation(tx, a.campaignId);
+      const existing = await tx.sortexAdCampaign.findFirst({
+        where: { id, campaignId: a.campaignId, organizerId: user.id },
+        select: {
+          activationUntil: true,
+          externalAdId: true,
+          status: true,
+          _count: { select: { moderationPauses: true } },
+        },
+      });
+      if (!existing) throw new NotFoundException('Divulgação não encontrada.');
+      if (existing.status !== 'DRAFT' && existing.status !== 'CANCELLED')
+        throw new BadRequestException(
+          'Apenas rascunhos ou divulgações canceladas podem ser excluídos.',
+        );
+      if (
+        existing.externalAdId ||
+        existing._count.moderationPauses ||
+        (existing.activationUntil && existing.activationUntil > new Date())
+      ) {
+        throw new BadRequestException(
+          'O histórico desta divulgação precisa ser preservado.',
+        );
+      }
+      return tx.sortexAdCampaign.delete({ where: { id } });
+    });
   }
   async trackAd(code: string, d: AdTrackDto) {
-    const ad = await this.prisma.sortexAdCampaign.findUnique({
-      where: { code },
+    return this.prisma.$transaction(async (tx) => {
+      const ad = await tx.sortexAdCampaign.findUnique({
+        where: { code },
+      });
+      if (!ad || ad.status !== SortexAdStatus.SANDBOX_ACTIVE)
+        throw new NotFoundException('Divulgação indisponível.');
+      if ((await lockCampaignOperation(tx, ad.campaignId)).publicationBlocked)
+        throw new NotFoundException('Divulgação indisponível.');
+      const hash = d.visitorId
+        ? createHash('sha256').update(d.visitorId).digest('hex').slice(0, 32)
+        : null;
+      await tx.sortexAdEvent.create({
+        data: {
+          adId: ad.id,
+          visitorHash: hash,
+          buyerId: d.buyerId,
+          purchaseId: d.purchaseId,
+          type: d.type,
+          value: d.value ? new Prisma.Decimal(d.value) : null,
+          channel: d.channel as any,
+        },
+      });
+      const increments: any = {};
+      if (
+        [
+          'VIEW',
+          'CLICK',
+          'REGISTRATION',
+          'RESERVATION',
+          'APPROVED_SALE',
+        ].includes(d.type)
+      )
+        increments[
+          {
+            VIEW: 'views',
+            CLICK: 'clicks',
+            REGISTRATION: 'registrations',
+            RESERVATION: 'reservations',
+            APPROVED_SALE: 'approvedSales',
+          }[d.type]!
+        ] = { increment: 1 };
+      if (d.type === 'APPROVED_SALE' && d.value)
+        increments.attributedRevenue = {
+          increment: new Prisma.Decimal(d.value),
+        };
+      await tx.sortexAdCampaign.update({
+        where: { id: ad.id },
+        data: increments,
+      });
+      return {
+        destination: `/campanha/${(await tx.campaign.findUnique({ where: { id: ad.campaignId }, select: { slug: true } }))?.slug}`,
+        windowDays: 7,
+        attribution: 'LAST_CLICK',
+        sandbox: true,
+      };
     });
-    if (!ad || ad.status !== SortexAdStatus.SANDBOX_ACTIVE)
-      throw new NotFoundException('Divulgação indisponível.');
-    const hash = d.visitorId
-      ? createHash('sha256').update(d.visitorId).digest('hex').slice(0, 32)
-      : null;
-    await this.prisma.sortexAdEvent.create({
-      data: {
-        adId: ad.id,
-        visitorHash: hash,
-        buyerId: d.buyerId,
-        purchaseId: d.purchaseId,
-        type: d.type,
-        value: d.value ? new Prisma.Decimal(d.value) : null,
-        channel: d.channel as any,
-      },
-    });
-    const increments: any = {};
-    if (
-      [
-        'VIEW',
-        'CLICK',
-        'REGISTRATION',
-        'RESERVATION',
-        'APPROVED_SALE',
-      ].includes(d.type)
-    )
-      increments[
-        {
-          VIEW: 'views',
-          CLICK: 'clicks',
-          REGISTRATION: 'registrations',
-          RESERVATION: 'reservations',
-          APPROVED_SALE: 'approvedSales',
-        }[d.type]!
-      ] = { increment: 1 };
-    if (d.type === 'APPROVED_SALE' && d.value)
-      increments.attributedRevenue = { increment: new Prisma.Decimal(d.value) };
-    await this.prisma.sortexAdCampaign.update({
-      where: { id: ad.id },
-      data: increments,
-    });
-    return {
-      destination: `/campanha/${(await this.prisma.campaign.findUnique({ where: { id: ad.campaignId }, select: { slug: true } }))?.slug}`,
-      windowDays: 7,
-      attribution: 'LAST_CLICK',
-      sandbox: true,
-    };
   }
   async generateRecommendations(user: AuthenticatedUser) {
     this.organizer(user);
@@ -1324,7 +1394,11 @@ export class GrowthService {
     attributedRevenue: Number(p.attributedRevenue),
     grantedDiscount: Number(p.grantedDiscount),
   });
-  private adNumbers = (a: any) => ({
+  private adNumbers = ({
+    activationFence: _fence,
+    activationUntil: _until,
+    ...a
+  }: any) => ({
     ...a,
     budget: Number(a.budget),
     attributedRevenue: Number(a.attributedRevenue),

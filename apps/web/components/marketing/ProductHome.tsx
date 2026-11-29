@@ -380,7 +380,7 @@ export default function ProductHome() {
               [
                 ClipboardList,
                 "Pedidos e financeiro",
-                "Filtros de pedidos, status de pagamento e demonstrativos para acompanhar os registros. Recebimentos e saques reais não estão habilitados nesta prévia.",
+                "Filtros de pedidos, status de pagamento e demonstrativos para acompanhar os registros. A SorteX hospeda a campanha. O participante paga ao organizador pelo gateway. Esta prévia não movimenta dinheiro.",
               ],
               [
                 Network,

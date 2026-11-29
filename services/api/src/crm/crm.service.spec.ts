@@ -47,6 +47,8 @@ describe('CrmService: escopo da campanha na comunicação', () => {
         ]),
       },
       outboundMessage: { create: jest.fn() },
+      $queryRaw: jest.fn().mockResolvedValue([{ publicationBlocked: false }]),
+      $transaction: jest.fn((callback) => callback(prisma)),
     };
     return { prisma, service: new CrmService(prisma as any) };
   }

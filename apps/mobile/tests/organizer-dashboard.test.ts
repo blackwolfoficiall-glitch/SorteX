@@ -170,8 +170,7 @@ import {
   selectedDashboardRange,
   chartFor,
   dayInSaoPaulo,
-  legacyHistoryCovers,
-  legacyUtcRange,
+  dashboardSalesPresentation,
   loadDashboardPeriod,
   parseCustomPeriod,
   parsePeriodDashboard,
@@ -220,7 +219,7 @@ test("premium period dashboard rejects invalid or mismatched server data without
   });
 });
 
-test("only a 404 activates the old API fallback and session switches drop stale period data", async () => {
+test("404 marks the requested period unsupported and session switches drop stale period data", async () => {
   let revision = 1;
   let failureStatus = 404;
   let replaceSessionOnRequest = false;
@@ -228,13 +227,13 @@ test("only a 404 activates the old API fallback and session switches drop stale 
     snapshot: () => ({ status: "signedIn", user: organizer }) as AuthState,
     activeSessionRevision: () => revision,
     request: async (path: string): Promise<never> => {
-      assert.equal(path, "/dashboard/period?start=2026-11-20&end=2026-11-26");
+      assert.equal(path, "/dashboard/period?start=2026-11-20&end=2026-11-26&timezone=America%2FSao_Paulo&groupBy=day");
       if (replaceSessionOnRequest) revision++;
       throw new ApiError("Request failed", failureStatus);
     },
   };
   const session = { organizerId: organizer.id, revision };
-  assert.deepEqual(await loadDashboardPeriod(mock, session, period), { kind: "legacy" });
+  assert.deepEqual(await loadDashboardPeriod(mock, session, period), { kind: "unsupported" });
   failureStatus = 403;
   await assert.rejects(loadDashboardPeriod(mock, session, period), /Request failed/);
   replaceSessionOnRequest = true;
@@ -261,46 +260,31 @@ test("Mais catalog retains all requested modules and distinguish real native rou
   }
 });
 
-test("Web and native use the same server UTC fallback at 01:30Z, without shifting custom dates", async () => {
+test("the mobile uses São Paulo boundaries instead of rebucketing Web's legacy UTC totals", async () => {
   const web = await import("../../web/lib/api/dashboard-period");
   const generatedAt = "2026-11-27T01:30:00.000Z";
-  assert.equal(dayInSaoPaulo(generatedAt), "2026-11-26");
-  assert.equal(web.todayInSaoPaulo(new Date(generatedAt)), "2026-11-26");
-  assert.equal(DEFAULT_DASHBOARD_PERIOD, "month");
-  assert.equal(web.DEFAULT_DASHBOARD_PERIOD, DEFAULT_DASHBOARD_PERIOD);
-  const ranges = [
-    ["today", "2026-11-27"],
-    ["week", "2026-11-21"],
-    ["month", "2026-10-29"],
-    ["year", "2025-12-01"],
-  ] as const;
-  const history = [
-    { date: "2025-11-30", revenue: 1000 },
-    { date: "2026-11-24", revenue: 10.01 },
-    { date: "2026-11-25", revenue: 10.02 },
-    { date: "2026-11-26", revenue: 70.03 },
-    { date: "2026-11-27", revenue: 0.17 },
-    { date: "2026-11-28", revenue: 1000 },
-  ];
-  for (const [preset, start] of ranges) {
-    const expected = { start, end: "2026-11-27" };
-    assert.deepEqual(legacyUtcRange(generatedAt, preset, null), expected);
-    assert.deepEqual(web.legacyUtcRange(generatedAt, preset, null), expected);
-    assert.deepEqual(chartBucketsFor(history, expected), web.salesChart(history, expected));
-  }
-  assert.deepEqual(chartFor(history, legacyUtcRange(generatedAt, "today", null)!), [0.17]);
-  assert.deepEqual(chartFor(history, periodFor("today", dayInSaoPaulo(generatedAt))), [70.03]);
+  const br = dashboardReferenceDay(generatedAt)!;
+  assert.equal(br, "2026-11-26");
+  assert.equal(web.todayInSaoPaulo(new Date(generatedAt)), br);
+  assert.deepEqual(periodFor("today", br), { start: br, end: br });
+  assert.deepEqual(web.legacyUtcRange(generatedAt, "today", null), { start: "2026-11-27", end: "2026-11-27" });
+  assert.equal(DEFAULT_DASHBOARD_PERIOD, web.DEFAULT_DASHBOARD_PERIOD);
+  assert.equal(dashboardSalesPresentation(periodFor("today", br), null, false).summary, null);
+});
 
-  const custom = { start: "2026-11-23", end: "2026-11-26" };
-  assert.deepEqual(legacyUtcRange(generatedAt, "custom", custom), custom);
-  assert.deepEqual(web.legacyUtcRange(generatedAt, "custom", custom), custom);
-  const unsupported = { start: "2025-11-30", end: "2026-01-01" };
-  assert.equal(legacyHistoryCovers(generatedAt, unsupported), false);
-  assert.equal(web.legacyHistoryCovers(generatedAt, unsupported), false);
-  for (const invalidClock of [null, "2026-11-27", "2026-11-26T22:30:00.000-03:00", "invalid"]) {
-    assert.equal(legacyUtcRange(invalidClock, "today", null), null);
-    assert.equal(web.legacyUtcRange(invalidClock, "today", null), null);
+test("period presentation separates confirmed zero, missing history and positive sales", () => {
+  const zero = { grossRevenue: 0, participants: 0, soldTickets: 0, averageTicket: 0, paidOrders: 0 };
+  assert.deepEqual(dashboardSalesPresentation(period, null, true), { summary: zero, buckets: [], hasChart: false });
+  assert.deepEqual(dashboardSalesPresentation(period, null, false), { summary: null, buckets: [], hasChart: false });
+  for (const history of [undefined, [], [{ date: period.start, revenue: 0 }]]) {
+    const empty = { period, summary: zero, revenueHistory: history };
+    assert.deepEqual(dashboardSalesPresentation(period, empty, false), { summary: zero, buckets: [], hasChart: false });
+    assert.equal(dashboardSalesPresentation(period, { ...empty, summary: { ...zero, paidOrders: 1 } }, false).hasChart, false);
   }
+  const positive = parsePeriodDashboard(v1, period);
+  assert.equal(dashboardSalesPresentation(period, positive, false).hasChart, true);
+  assert.equal(dashboardSalesPresentation(period, { ...positive, revenueHistory: undefined }, false).hasChart, false);
+  assert.equal(dashboardSalesPresentation({ start: period.end, end: period.end }, positive, false).summary, null);
 });
 
 test("sales ticket geometry renders real increases in order without fabricating a value", () => {
@@ -310,8 +294,9 @@ test("sales ticket geometry renders real increases in order without fabricating 
   assert.equal(shape?.area, "M2 59 L2 59 L150 32.5 L298 6 L298 59 Z");
 });
 
-test("a one-day sales ticket draws one point, whether nonzero or zero, and no trend line", () => {
-  assert.deepEqual(organizerRevenueGeometry([0]), { maximum: 0, vertex: [150, 59], points: null, area: null });
+test("a one-day ticket draws one positive point, never a white trend line for zero", () => {
+  assert.equal(organizerRevenueGeometry([0]), null);
+  assert.equal(organizerRevenueGeometry([0, 0, 0]), null);
   assert.deepEqual(organizerRevenueGeometry([25]), { maximum: 25, vertex: [150, 6], points: null, area: null });
   assert.equal(organizerRevenueGeometry([]), null);
   assert.equal(organizerRevenueGeometry([0, NaN]), null);
@@ -396,40 +381,124 @@ test("botões Data inicial e Data final abrem calendário pt-BR no painel sem co
 
 test("preset and custom dates follow the confirmed dashboard contract on the UTC/Brasília boundary", () => {
   const snapshot = "2026-11-28T02:59:59.000Z";
-  const legacyDay = dashboardReferenceDay(snapshot, true)!;
-  const brasilia = dashboardReferenceDay(snapshot, false)!;
-  assert.equal(legacyDay, "2026-11-28");
+  const brasilia = dashboardReferenceDay(snapshot)!;
   assert.equal(brasilia, "2026-11-27");
-  assert.equal(dashboardReferenceDay("2026-11-28T03:00:00.000Z", false), "2026-11-28");
-  assert.equal(dashboardReferenceDay("2026-11-28T03:00:00", false), null);
+  assert.equal(dashboardReferenceDay("2026-11-28T03:00:00.000Z"), "2026-11-28");
+  assert.equal(dashboardReferenceDay("2026-11-28T03:00:00"), null);
   assert.deepEqual(selectedDashboardRange("week", null, brasilia), { start: "2026-11-21", end: "2026-11-27" });
-  assert.deepEqual(selectedDashboardRange("month", null, legacyDay), { start: "2026-10-30", end: "2026-11-28" });
-  assert.deepEqual(selectedDashboardRange("year", null, legacyDay), { start: "2025-12-01", end: "2026-11-28" });
-  const legacyToday = { start: legacyDay, end: legacyDay };
-  const calendarUTC = dashboardCalendarLimits("end", { start: "", end: "" }, legacyDay)!;
+  assert.deepEqual(selectedDashboardRange("month", null, brasilia), { start: "2026-10-29", end: "2026-11-27" });
+  assert.deepEqual(selectedDashboardRange("year", null, brasilia), { start: "2025-12-01", end: "2026-11-27" });
+  const utcDay = { start: "2026-11-28", end: "2026-11-28" };
   const calendarBR = dashboardCalendarLimits("end", { start: "", end: "" }, brasilia)!;
-  assert.equal(calendarDayAllowed(legacyDay, calendarUTC), true);
-  assert.equal(calendarDayAllowed(legacyDay, calendarBR), false);
-  assert.deepEqual(selectedDashboardRange("custom", legacyToday, legacyDay), legacyToday);
-  assert.equal(selectedDashboardRange("custom", legacyToday, brasilia), null);
-  const history = [{ date: brasilia, revenue: 23.15 }, { date: legacyDay, revenue: 0.21 }];
-  assert.deepEqual(chartFor(history, legacyUtcRange(snapshot, "today", null)!), [0.21]);
+  assert.equal(calendarDayAllowed(utcDay.start, calendarBR), false);
+  assert.deepEqual(selectedDashboardRange("custom", utcDay, brasilia), null);
 });
 
 test("dashboard does not render missing history, unsupported numbers or personal actions outside a session", () => {
   const screen = readFileSync(new URL("../src/organizer/NativeOrganizerDashboard.tsx", import.meta.url), "utf8");
   const layout = readFileSync(new URL("../src/organizer/NativeOrganizerNavigation.tsx", import.meta.url), "utf8");
   assert.match(screen, /if \(!session\) return null;[\s\S]*<PremiumPage>/);
-  assert.match(screen, /const key = !useLegacy/);
-  assert.match(screen, /const summary = current\?\.kind === "ok" \? current\.data\.summary : null/);
-  assert.match(screen, /\{useLegacy && \([\s\S]*Desde o início/);
-  assert.match(screen, /chart && recordedDays \? <RevenueChart/);
+  assert.match(screen, /const key = !unsupported/);
+  assert.match(screen, /dashboardSalesPresentation\(period, verified, noCampaigns\)/);
+  assert.match(screen, /Histórico geral/);
+  assert.match(screen, /hasChart \? <RevenueChart/);
+  assert.match(screen, /Sem vendas no período/);
   assert.match(screen, /title="Financeiro e extrato"/);
-  assert.doesNotMatch(screen, /title="Sacar"|Ambiente de homologação/);
+  assert.doesNotMatch(screen, /Horário UTC|Ambiente de homologação|dashboard\?\.revenueHistory/);
   assert.match(screen, /backgroundColor: t\.surface, borderColor: t\.line/);
   assert.match(layout, /paddingBottom: Math\.max\(6, insets\.bottom\)/);
+  const page = readFileSync(new URL("../src/theme/premium.tsx", import.meta.url), "utf8");
+  assert.match(layout, /dock\?\.reportHeight\(nativeEvent.layout.height\)/);
+  assert.match(page, /dock && \{ paddingBottom: dock.height \+ 16 \}/);
+  assert.match(page, /bottom && !dock/);
   const bounds = { start: "2026-11-01", end: "2026-11-30" };
   const maxUnit = Number.MAX_SAFE_INTEGER / 100;
   assert.deepEqual(chartBucketsFor([{ date: "2026-11-01", revenue: maxUnit },
     { date: "2026-11-02", revenue: maxUnit }], bounds), []);
+});
+
+
+test("ticket lettering, status controls and back arrow keep WCAG AA token contrast", () => {
+  const luminance = (rgb: string) => [0, 2, 4].reduce((sum, at, i) => {
+    const s = Number.parseInt(rgb.slice(at, at + 2), 16) / 255;
+    return sum + (s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i]!;
+  }, 0);
+  const ratio = (x: string, y: string) => {
+    const [lo, hi] = [luminance(x), luminance(y)].sort((a, b) => a - b) as [number, number];
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  for (const fg of ["F2EEFF", "FFFFFF"]) {
+    for (let step = 0; step <= 20; step++) {
+      const rgb = [0, 2, 4].map((at) => {
+        const a = Number.parseInt("7130F2".slice(at, at + 2), 16);
+        const b = Number.parseInt("234ED2".slice(at, at + 2), 16);
+        return Math.round(a + (b - a) * step / 20).toString(16).padStart(2, "0");
+      }).join("");
+      assert.ok(ratio(fg, rgb) >= 4.5);
+    }
+  }
+  for (const bg of ["F3F0FF", "FFFFFF"]) assert.ok(ratio("8E7CA8", bg) >= 3.0);
+  for (const bg of ["14102A", "231B40"]) assert.ok(ratio("796A94", bg) >= 3.0);
+  // Worst-case light background under #14102AE8 plus pressed background.
+  for (const bg of ["29263D", "332450"]) assert.ok(ratio("FFFFFF", bg) >= 4.5);
+});
+
+test("validated São Paulo metadata and dense local month labels drive the chart", () => {
+  const range = { start: "2026-10-30", end: "2026-12-01" };
+  const server = {
+    version: 2, period: { ...range, timeZone: "America/Sao_Paulo", groupBy: "month",
+      startAt: "2026-10-30T00:00:00.000-03:00", endAt: "2026-12-01T23:59:59.999-03:00" },
+    summary: { grossRevenue: 20.11, soldTickets: 2, participants: 1, averageTicket: 10.06, paidOrders: 2 },
+    revenueHistory: [
+      { date: "2026-10-01", revenue: 10 },
+      { date: "2026-11-01", revenue: 10.11 },
+      { date: "2026-12-01", revenue: 0 },
+    ],
+  };
+  const parsed = parsePeriodDashboard(server, range, "month");
+  assert.deepEqual(parsed.effectiveInterval, { startAt: server.period.startAt, endAt: server.period.endAt });
+  assert.deepEqual(dashboardSalesPresentation(range, parsed, false).buckets, [
+    { first: "2026-10-30", last: "2026-10-31", revenue: 10 },
+    { first: "2026-11-01", last: "2026-11-30", revenue: 10.11 },
+    { first: "2026-12-01", last: "2026-12-01", revenue: 0 },
+  ]);
+  for (const invalid of [
+    { ...server, period: { ...server.period, groupBy: "day" } },
+    { ...server, period: { ...server.period, startAt: "2026-10-30T00:00:00.000+00:00" } },
+    { ...server, period: { ...server.period, endAt: undefined } },
+    { ...server, revenueHistory: server.revenueHistory.slice(0, 2) },
+    { ...server, summary: { ...server.summary, grossRevenue: 999 } },
+  ]) assert.throws(() => parsePeriodDashboard(invalid, range, "month"), /indicadores válidos/);
+});
+
+test("the app requests an explicit zone and only falls back to a server-confirmed São Paulo contract", async () => {
+  const calls: string[] = [];
+  let mode: "legacy" | "missing" | "mismatched" = "legacy";
+  const client = {
+    snapshot: () => ({ status: "signedIn", user: organizer }) as AuthState,
+    activeSessionRevision: () => 1,
+    request: async <T>(path: string): Promise<T> => {
+      calls.push(path);
+      if (mode === "legacy" && path.includes("timezone="))
+        throw new ApiError("property timezone should not exist", 400);
+      if (mode === "missing") return { ...v1, period } as T;
+      if (mode === "mismatched") return { ...v1, period: { ...period, timeZone: "UTC" } } as T;
+      return v1 as T;
+    },
+  };
+  const session = { organizerId: organizer.id, revision: 1 };
+  const good = await loadDashboardPeriod(client, session, period, "month");
+  assert.equal(good.kind, "ok");
+  assert.deepEqual(calls, [
+    "/dashboard/period?start=2026-11-20&end=2026-11-26&timezone=America%2FSao_Paulo&groupBy=month",
+    "/dashboard/period?start=2026-11-20&end=2026-11-26",
+  ]);
+  if (good.kind === "ok")
+    assert.deepEqual(dashboardSalesPresentation(period, good.data, false).buckets, [
+      { first: "2026-11-20", last: "2026-11-26", revenue: 17.42 },
+    ]);
+  mode = "missing";
+  assert.deepEqual(await loadDashboardPeriod(client, session, period), { kind: "unsupported" });
+  mode = "mismatched";
+  await assert.rejects(loadDashboardPeriod(client, session, period), /indicadores válidos/);
 });

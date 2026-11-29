@@ -1,4 +1,9 @@
 import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+  metadataObject,
+} from '../common/campaign-operational-lock';
+import {
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -670,19 +675,28 @@ export class CrmService {
   }
   async simulateOutbound(u: AuthenticatedUser, id: string) {
     this.org(u);
-    const r = await this.prisma.outboundMessage.updateMany({
-      where: {
-        id,
-        organizerId: u.id,
-        status: {
-          in: [OutboundMessageStatus.QUEUED, OutboundMessageStatus.DRAFT],
+    const r = await this.prisma.$transaction(async (tx) => {
+      const item = await tx.outboundMessage.findFirst({
+        where: { id, organizerId: u.id },
+        select: { metadata: true },
+      });
+      const campaignId = metadataObject(item?.metadata).campaignId;
+      if (typeof campaignId === 'string')
+        assertCampaignOperable(await lockCampaignOperation(tx, campaignId));
+      return tx.outboundMessage.updateMany({
+        where: {
+          id,
+          organizerId: u.id,
+          status: {
+            in: [OutboundMessageStatus.QUEUED, OutboundMessageStatus.DRAFT],
+          },
         },
-      },
-      data: {
-        status: OutboundMessageStatus.SKIPPED,
-        failureReason:
-          'Processada em modo sandbox. Nenhuma mensagem externa foi enviada.',
-      },
+        data: {
+          status: OutboundMessageStatus.SKIPPED,
+          failureReason:
+            'Processada em modo sandbox. Nenhuma mensagem externa foi enviada.',
+        },
+      });
     });
     if (!r.count)
       throw new BadRequestException('Mensagem não pode ser simulada.');
@@ -721,41 +735,45 @@ export class CrmService {
     const scheduledAt = d.scheduledAt ? new Date(d.scheduledAt) : new Date();
     const scheduled = scheduledAt.getTime() > Date.now() + 30000;
     let createdCount = 0;
-    for (const contact of recipients) {
-      const variables = this.communicationVariables(contact, campaign);
-      await this.prisma.outboundMessage.create({
-        data: {
-          organizerId: u.id,
-          contactId: contact.id,
-          channel: d.channel,
-          destinationMasked: this.mask(
-            d.channel === CrmChannel.EMAIL ? contact.email : contact.phone,
-          ),
-          templateId: d.templateId,
-          subject: d.subject ? this.render(d.subject, variables) : undefined,
-          content: this.render(d.content, variables),
-          status: d.draft
-            ? OutboundMessageStatus.DRAFT
-            : scheduled
-              ? OutboundMessageStatus.QUEUED
-              : OutboundMessageStatus.SKIPPED,
-          scheduledAt,
-          failureReason: d.draft
-            ? undefined
-            : scheduled
+    await this.prisma.$transaction(async (tx) => {
+      if (campaign)
+        assertCampaignOperable(await lockCampaignOperation(tx, campaign.id));
+      for (const contact of recipients) {
+        const variables = this.communicationVariables(contact, campaign);
+        await tx.outboundMessage.create({
+          data: {
+            organizerId: u.id,
+            contactId: contact.id,
+            channel: d.channel,
+            destinationMasked: this.mask(
+              d.channel === CrmChannel.EMAIL ? contact.email : contact.phone,
+            ),
+            templateId: d.templateId,
+            subject: d.subject ? this.render(d.subject, variables) : undefined,
+            content: this.render(d.content, variables),
+            status: d.draft
+              ? OutboundMessageStatus.DRAFT
+              : scheduled
+                ? OutboundMessageStatus.QUEUED
+                : OutboundMessageStatus.SKIPPED,
+            scheduledAt,
+            failureReason: d.draft
               ? undefined
-              : 'Processada em modo sandbox. Nenhuma mensagem externa foi enviada.',
-          metadata: {
-            mode: 'SANDBOX',
-            audienceType: d.audienceType,
-            segmentId: d.segmentId,
-            campaignId: d.campaignId,
-            variables,
+              : scheduled
+                ? undefined
+                : 'Processada em modo sandbox. Nenhuma mensagem externa foi enviada.',
+            metadata: {
+              mode: 'SANDBOX',
+              audienceType: d.audienceType,
+              segmentId: d.segmentId,
+              campaignId: d.campaignId,
+              variables,
+            },
           },
-        },
-      });
-      createdCount += 1;
-    }
+        });
+        createdCount += 1;
+      }
+    });
     return {
       message: d.draft
         ? 'Comunicação salva como rascunho.'
@@ -996,11 +1014,13 @@ export class CrmService {
         id: true,
         title: true,
         slug: true,
+        publicationBlocked: true,
         drawDate: true,
         mainPrizeName: true,
       },
     });
     if (!campaign) throw new NotFoundException('Campanha não encontrada.');
+    assertCampaignOperable(campaign);
     return campaign;
   }
   private communicationVariables(

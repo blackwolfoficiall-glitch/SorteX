@@ -123,7 +123,7 @@ function DashboardForAccount() {
               </div>
               <p className="mt-1 text-sm">
                 Você já pode configurar sua conta e preparar suas campanhas.
-                Publicações e recebimentos reais serão liberados após a
+                Publicações e novos pedidos serão liberados após a
                 aprovação.
               </p>
               <p className="mt-1 text-xs">
@@ -240,9 +240,9 @@ function DashboardForAccount() {
           <p className={styles.muted}>Hoje e mês seguem o horário do servidor.</p>
         </div>
         <div className={styles.metricGrid}>
-          <Metric title="Arrecadação bruta" value={money(dashboard?.grossRevenue ?? totals.revenue)} icon={CircleDollarSign} detail="Não é saldo disponível" />
-          <Metric title="Recebido hoje" value={dashboard ? money(dashboard.revenueToday) : "—"} icon={TrendingUp} detail="Resumo diário do servidor" />
-          <Metric title="Receita do mês" value={dashboard ? money(dashboard.revenueMonth) : "—"} icon={BarChart3} detail="Mês-calendário do servidor" />
+          <Metric title="Vendas brutas registradas" value={money(dashboard?.grossRevenue ?? totals.revenue)} icon={CircleDollarSign} detail="Consulte recebimentos no gateway" />
+          <Metric title="Vendas registradas hoje" value={dashboard ? money(dashboard.revenueToday) : "—"} icon={TrendingUp} detail="Resumo diário do servidor" />
+          <Metric title="Vendas registradas no mês" value={dashboard ? money(dashboard.revenueMonth) : "—"} icon={BarChart3} detail="Mês-calendário do servidor" />
           <Metric title="Campanhas ativas" value={String(dashboard?.activeCampaigns ?? published.length)} icon={Ticket} />
           <Metric title="Cotas vendidas" value={(dashboard?.soldTickets ?? totals.sold).toLocaleString("pt-BR")} icon={Gift} />
         </div>

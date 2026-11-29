@@ -63,6 +63,7 @@ async function main(mode = 'deploy', request = fetch) {
   const env = {
     NODE_ENV: 'production',
     APP_ENV: 'staging',
+    TZ: 'UTC',
     WEB_URL: target.web,
     APP_URL: target.web,
     WEB_APP_URL: target.web,
@@ -124,6 +125,10 @@ async function main(mode = 'deploy', request = fetch) {
         const [health, ready] = await Promise.all([get(''), get('/ready')]);
         if (
           health?.version === revision &&
+          health.revision === revision &&
+          health.timeZone === 'UTC' &&
+          health.paymentEnvironment === 'sandbox' &&
+          health.featureRealPayments === false &&
           ready?.status === 'ready' &&
           ready?.database === 'up'
         ) {

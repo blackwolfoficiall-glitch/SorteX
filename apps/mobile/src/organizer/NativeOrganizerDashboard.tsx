@@ -15,7 +15,7 @@ import { NativeOrganizerDashboardCalendar } from "./NativeOrganizerDashboardCale
 import { calendarDayAllowed, dashboardCalendarLimits, type CalendarDates, type CalendarField } from "./dashboard-calendar";
 import { OrganizerIcon, type OrganizerIconName } from "./OrganizerIcons";
 import { organizerChartBounds, organizerRevenueGeometry } from "./premium-chart";
-import { DEFAULT_DASHBOARD_PERIOD, chartBucketsFor, dashboardReferenceDay, legacyHistoryCovers, loadDashboardPeriod, parseCustomPeriod, selectedDashboardRange,
+import { DEFAULT_DASHBOARD_PERIOD, dashboardSalesPresentation, dashboardReferenceDay, loadDashboardPeriod, parseCustomPeriod, selectedDashboardRange,
   type Period, type PeriodDashboard, type PeriodKey, type RevenueBucket } from "./dashboard-period";
 
 type Actions = {
@@ -26,7 +26,6 @@ type Actions = {
   onProfile: () => void;
   onCopilot: () => void;
   onNotifications: () => void;
-  onDraw: () => void;
   onShare: () => void;
 };
 const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
@@ -78,7 +77,7 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
   const [customError, setCustomError] = useState(false);
   const [periodState, setPeriodState] = useState<{ key: string; result: PeriodState } | null>(null);
   const [periodRetry, setPeriodRetry] = useState(0);
-  const [legacyAt, setLegacyAt] = useState<string>();
+  const [unsupportedAt, setUnsupportedAt] = useState<string>();
   const request = useRef<symbol | null>(null);
   const load = useCallback(async () => {
     if (request.current) return;
@@ -102,48 +101,47 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
 
   const dashboard = state.kind === "ok" ? state.data : null;
   const generatedAt = dashboard?.generatedAt;
-  // Remember a confirmed 404 for this snapshot, so selecting another preset
-  // doesn't briefly revert the UTC calendar or retry an unsupported endpoint.
-  const useLegacy = !!generatedAt && legacyAt === generatedAt;
-  const today = dashboardReferenceDay(generatedAt, useLegacy);
+  // UTC aggregates cannot be rebucketed accurately. An older server never
+  // supplies period numbers; retain its all-time numbers in a separate block.
+  const unsupported = !!generatedAt && unsupportedAt === generatedAt;
+  const today = dashboardReferenceDay(generatedAt);
   const calendarLimits = calendar && today ? dashboardCalendarLimits(calendar, inputs, today) : null;
   const period = today ? selectedDashboardRange(selected, custom, today) : null;
   const start = period?.start, end = period?.end;
-  const key = !useLegacy && generatedAt && start && end ? `${generatedAt}:${start}:${end}:${periodRetry}` : null;
+  const groupBy = selected === "year" ? "month" : "day";
+  const key = !unsupported && generatedAt && start && end ? `${generatedAt}:${start}:${end}:${groupBy}:${periodRetry}` : null;
 
   useEffect(() => {
     if (!key || !start || !end || !generatedAt) return;
     let active = true;
-    void loadDashboardPeriod(client, { organizerId, revision }, { start, end }).then((result) => {
+    void loadDashboardPeriod(client, { organizerId, revision }, { start, end }, groupBy).then((result) => {
       if (!active || result.kind === "stale") return;
-      if (result.kind === "legacy") setLegacyAt(generatedAt);
+      if (result.kind === "unsupported") setUnsupportedAt(generatedAt);
       else setPeriodState({ key, result });
     }).catch(() => {
       if (active) setPeriodState({ key, result: { kind: "error" } });
     });
     return () => { active = false; };
-  }, [key, start, end, generatedAt, organizerId, revision]);
+  }, [key, start, end, generatedAt, organizerId, revision, groupBy]);
 
   const current = key && periodState?.key === key ? periodState.result : undefined;
-  const displayRange = useLegacy ? period : current?.kind === "ok" ? current.data.period : null;
-  const history = current?.kind === "ok" ? current.data.revenueHistory :
-    useLegacy && displayRange && legacyHistoryCovers(generatedAt, displayRange) ? dashboard?.revenueHistory : undefined;
-  const buckets = chartBucketsFor(history, displayRange);
-  const chart = buckets.length ? buckets.map(({ revenue }) => revenue) : null;
-  const recordedDays = displayRange && history?.some(({ date }) => date >= displayRange.start && date <= displayRange.end);
-  const summary = current?.kind === "ok" ? current.data.summary : null;
-  const legacyCents = useLegacy && chart ? chart.reduce((sum, value) => sum + Math.round(value * 100), 0) : undefined;
-  const revenue = summary?.grossRevenue ??
-    (legacyCents !== undefined && Number.isSafeInteger(legacyCents) ? legacyCents / 100 : undefined);
-  const dateRange = displayRange ? dateLabel(displayRange.start) === dateLabel(displayRange.end)
-    ? dateLabel(displayRange.start)
-    : `${dateLabel(displayRange.start)} a ${dateLabel(displayRange.end)}` : null;
-  const rangeCaption = dateRange ? `${dateRange} · ${useLegacy ? "Horário UTC" : "Horário de Brasília"}` : null;
+  const verified = current?.kind === "ok" ? current.data : null;
+  // The dashboard validates that there is no revenue, ticket or participant
+  // when the account has no campaigns. With no campaigns there are no orders.
+  const noCampaigns = dashboard !== null && dashboard.campaigns.length === 0;
+  const { summary, buckets, hasChart } = dashboardSalesPresentation(period, verified, noCampaigns);
+  const shownStart = verified?.effectiveInterval?.startAt.slice(0, 10) ?? period?.start;
+  const shownEnd = verified?.effectiveInterval?.endAt.slice(0, 10) ?? period?.end;
+  const dateRange = shownStart && shownEnd ? shownStart === shownEnd ? dateLabel(shownStart)
+    : `${dateLabel(shownStart)} a ${dateLabel(shownEnd)}` : null;
   const chartMessage = !period ? "Escolha as datas do período." :
-    current?.kind === "error" ? "Não foi possível carregar este período." :
-    useLegacy ? (chart ? "Nenhum valor de venda registrado neste período." : "Histórico indisponível para estas datas.") :
+    summary?.paidOrders === 0 ? "Sem vendas no período" :
+    current?.kind === "error" ? "Não foi possível carregar as vendas deste período." :
+    unsupported ? "O detalhamento por período ainda não está disponível." :
     !current ? "Carregando vendas…" :
-    summary?.paidOrders === 0 ? "Nenhuma venda confirmada neste período." : "Gráfico indisponível para estas datas.";
+    summary?.grossRevenue === 0 ? "Sem receita no período" : "Gráfico indisponível para estas datas.";
+  const drawReason = noCampaigns ? "Crie uma campanha antes de sortear." :
+    dashboard ? "A apuração fica no painel web." : "Aguarde o carregamento das campanhas.";
   const t = usePremiumTheme();
 
   return (
@@ -201,7 +199,6 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
                   }
                   setCalendar(null);
                 }} />}
-              {useLegacy && <Text style={[premiumTypography.body, { color: t.muted }]}>As datas do histórico seguem o horário UTC.</Text>}
               {customError && <Text accessibilityRole="alert" style={[premiumTypography.body, { color: t.text }]}>Escolha a data inicial e a final. A data final deve ser igual ou posterior à inicial, com até 367 dias no intervalo.</Text>}
               <PremiumButton title="Aplicar período" onPress={() => {
                 const result = today ? parseCustomPeriod(dateLabel(inputs.start), dateLabel(inputs.end), today) : null;
@@ -215,18 +212,25 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
               }} /> : null}
             </View>
           )}
-          <View style={[styles.ticketShell, premiumShadow, { backgroundColor: t.blue }]}>
+          <View style={[styles.ticketShell, premiumShadow, { backgroundColor: "#7130F2" }]}>
             <View style={styles.ticket}>
               <PremiumGradient />
               <View pointerEvents="none" style={[styles.notchLeft, { backgroundColor: t.bg }]} />
               <View pointerEvents="none" style={[styles.notchRight, { backgroundColor: t.bg }]} />
               <View style={styles.ticketLabelRow}>
                 <OrganizerIcon name="ticket" color={t.white} size={19} />
-                <Text style={styles.ticketCaption}>Vendas brutas · {filters.find(([filter]) => filter === selected)?.[1]}</Text>
+                <Text style={styles.ticketCaption}>Total bruto confirmado · {filters.find(([filter]) => filter === selected)?.[1]}</Text>
               </View>
-              {rangeCaption && <Text style={styles.ticketMuted}>{rangeCaption}</Text>}
-              <Text accessibilityRole="header" style={styles.ticketValue}>{revenue === undefined ? "—" : money(revenue)}</Text>
-              {chart && recordedDays ? <RevenueChart values={chart} /> : <Text style={styles.ticketMuted}>{chartMessage}</Text>}
+              {dateRange && <Text style={styles.ticketMuted}>Intervalo: {dateRange} · Horário de Brasília</Text>}
+              <Text accessibilityRole="header" style={styles.ticketValue}>{summary ? money(summary.grossRevenue) : "Não disponível"}</Text>
+              {hasChart ? <RevenueChart values={buckets.map(({ revenue }) => revenue)} /> :
+                <View style={styles.chartEmpty}>
+                  {summary && <Svg width="100%" height={5} viewBox="0 0 300 5" preserveAspectRatio="none"
+                    accessible={false} aria-hidden>
+                    <Line x1={0} x2={300} y1={3} y2={3} stroke="#FFFFFF" strokeOpacity={0.6} strokeDasharray="4 6" />
+                  </Svg>}
+                  <Text accessibilityLiveRegion="polite" style={styles.ticketMuted}>{chartMessage}</Text>
+                </View>}
               {current?.kind === "error" && <PremiumButton title="Tentar novamente" onPress={() => setPeriodRetry((value) => value + 1)} />}
               {summary && (
                 <>
@@ -241,9 +245,8 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
               )}
             </View>
           </View>
-          {chart && recordedDays && displayRange && (
-            <RevenueChartValues key={`${displayRange.start}:${displayRange.end}:${useLegacy}`}
-              buckets={buckets} zone={useLegacy ? "UTC" : "Brasília"} />
+          {hasChart && verified && (
+            <RevenueChartValues key={`${verified.period.start}:${verified.period.end}`} buckets={buckets} />
           )}
         </>
       )}
@@ -251,7 +254,7 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
         <Text accessibilityRole="header" style={[premiumTypography.section, { color: t.text }]}>Ações rápidas</Text>
         <View style={styles.quickRow}>
           <QuickAction title="Criar" icon="plus" onPress={actions.onCreate} />
-          <QuickAction title="Sortear" icon="trophy" hint="Abre a apuração" onPress={actions.onDraw} />
+          <QuickAction title="Sortear" icon="trophy" unavailableReason={drawReason} />
           <QuickAction title="Divulgar" icon="link" onPress={actions.onShare} />
         </View>
       </View>
@@ -262,7 +265,7 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
           <Text style={[premiumTypography.label, { color: "#DCCFFF" }]}>Copilot</Text>
         </View>
         <Text accessibilityRole="header" style={[premiumTypography.section, { color: t.white }]}>Assistente da sua operação</Text>
-        <Text style={[premiumTypography.body, { color: "#EBE4FF" }]}>Consulte as análises disponíveis para suas campanhas.</Text>
+        <Text style={[premiumTypography.body, { color: "#EBE4FF" }]}>Tire dúvidas e veja análises da sua operação. Nada é executado sem sua confirmação.</Text>
         <PremiumButton title="Abrir Copilot" filled onPress={actions.onCopilot} />
       </View>
       {dashboard && (
@@ -270,25 +273,24 @@ function DashboardContent({ session: { organizerId, revision }, ...actions }: Ac
           <View style={[styles.surface, { backgroundColor: t.surface, borderColor: t.line }]}>
             <Text accessibilityRole="header" style={[premiumTypography.section, { color: t.text }]}>Visão geral</Text>
             <Text style={[premiumTypography.body, { color: t.text }]}>{count.format(dashboard.campaigns.length)} campanhas · {count.format(dashboard.summary.activeCampaigns)} ativas</Text>
-            {useLegacy && (
-              <View style={[styles.lifetime, { borderColor: t.line }]}>
-                <Text accessibilityRole="header" style={[premiumTypography.label, { color: t.text }]}>Desde o início</Text>
-                <Text style={[premiumTypography.body, { color: t.muted }]}>Títulos vendidos: {count.format(dashboard.summary.soldTickets)}</Text>
-                <Text style={[premiumTypography.body, { color: t.muted }]}>Participantes: {count.format(dashboard.summary.participants)}</Text>
-                {dashboard.summary.averageTicket !== undefined &&
-                  <Text style={[premiumTypography.body, { color: t.muted }]}>Ticket médio: {money(dashboard.summary.averageTicket)}</Text>}
-              </View>
-            )}
-            <PremiumButton title="Minhas campanhas" onPress={actions.onCampaigns} />
+            {noCampaigns && <Text style={[premiumTypography.body, { color: t.muted }]}>Sua primeira campanha vai aparecer aqui. Crie um rascunho para começar.</Text>}
+            {noCampaigns ? <PremiumButton filled title="Criar primeira campanha" onPress={actions.onCreate} /> :
+              <PremiumButton title="Minhas campanhas" onPress={actions.onCampaigns} />}
             <PremiumButton title="Financeiro e extrato" onPress={actions.onFinance} />
           </View>
-          <Text accessibilityRole="header" style={[premiumTypography.section, { color: t.text }]}>Campanhas recentes</Text>
-          {!dashboard.campaigns.length && <Text style={{ color: t.muted }}>Você ainda não tem campanhas.</Text>}
+          {!noCampaigns && <View style={[styles.surface, { backgroundColor: t.surface, borderColor: t.line }]}>
+            <Text accessibilityRole="header" style={[premiumTypography.section, { color: t.text }]}>Histórico geral</Text>
+            <Text style={[premiumTypography.body, { color: t.muted }]}>Títulos vendidos: {count.format(dashboard.summary.soldTickets)}</Text>
+            <Text style={[premiumTypography.body, { color: t.muted }]}>Participantes: {count.format(dashboard.summary.participants)}</Text>
+            {dashboard.summary.averageTicket !== undefined &&
+              <Text style={[premiumTypography.body, { color: t.muted }]}>Ticket médio: {money(dashboard.summary.averageTicket)}</Text>}
+          </View>}
+          {!noCampaigns && <Text accessibilityRole="header" style={[premiumTypography.section, { color: t.text }]}>Campanhas recentes</Text>}
           {dashboard.campaigns.slice(0, 3).map((campaign) => (
             <View style={[styles.surface, { backgroundColor: t.surface, borderColor: t.line }]} key={campaign.id}>
               <Text accessibilityRole="header" style={[premiumTypography.label, { color: t.text }]}>{campaign.title}</Text>
               <Text style={[premiumTypography.body, { color: t.muted }]}>
-                {campaign.publicationBlocked ? "Publicação bloqueada" : campaignStatus[campaign.status]} · {campaign.soldNumbers} de {campaign.totalNumbers} títulos vendidos
+                {campaign.publicationBlocked ? "Publicação bloqueada" : campaignStatus[campaign.status]} · {count.format(campaign.soldNumbers)} de {count.format(campaign.totalNumbers)} títulos vendidos
               </Text>
               <PremiumButton title="Ver campanha" onPress={() => actions.onCampaign(campaign)} />
             </View>
@@ -332,7 +334,7 @@ function RevenueChart({ values }: { values: number[] }) {
   );
 }
 
-function RevenueChartValues({ buckets, zone }: { buckets: RevenueBucket[]; zone: "UTC" | "Brasília" }) {
+function RevenueChartValues({ buckets }: { buckets: RevenueBucket[] }) {
   const [expanded, setExpanded] = useState(false);
   const t = usePremiumTheme();
   const listID = useId();
@@ -350,7 +352,7 @@ function RevenueChartValues({ buckets, zone }: { buckets: RevenueBucket[]; zone:
       </Pressable>
       {expanded && (
         <View nativeID={listID} style={styles.chartValuesList}>
-          <Text style={[premiumTypography.body, { color: t.muted }]}>{zone === "UTC" ? "Horário UTC" : "Horário de Brasília"}</Text>
+          <Text style={[premiumTypography.body, { color: t.muted }]}>Horário de Brasília</Text>
           {buckets.map(({ first, last, revenue }) => {
             const label = first === last ? dateLabel(first) : `${dateLabel(first)} a ${dateLabel(last)}`;
             return (
@@ -386,18 +388,28 @@ function HeaderAction({ title, hint, initial, onPress }: { title: string; hint?:
   );
 }
 
-function QuickAction({ title, hint, icon, onPress }: { title: string; hint?: string; icon: OrganizerIconName; onPress: () => void }) {
+function QuickAction({ title, icon, onPress, unavailableReason }: {
+  title: string; icon: OrganizerIconName; onPress?: () => void; unavailableReason?: string;
+}) {
   const t = usePremiumTheme();
   const { width, fontScale } = useWindowDimensions();
+  const [showReason, setShowReason] = useState(false);
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityHint={hint} onPress={onPress}
-      style={({ pressed }) => [styles.quickAction, { opacity: pressed ? 0.7 : 1,
-        flexBasis: fontScale > 1.3 || width < 330 ? "45%" : "28%" }]}>
-      <View style={[styles.quickIcon, premiumShadow, { borderColor: t.line, backgroundColor: t.surface }]}>
-        <OrganizerIcon name={icon} color={t.accent} size={23} />
-      </View>
-      <Text style={[premiumTypography.label, { color: t.text, textAlign: "center" }]}>{title}</Text>
-    </Pressable>
+    <View style={[styles.quickAction, { flexBasis: fontScale > 1.2 || width < 350 ? "47%" : "23%" }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={unavailableReason ? `${title} indisponível` : title}
+        accessibilityHint={unavailableReason}
+        onPress={unavailableReason ? () => setShowReason((show) => !show) : onPress}
+        style={({ pressed }) => [styles.quickActionButton, { opacity: pressed ? 0.8 : 1 }]}>
+        <View style={[styles.quickIcon, premiumShadow, {
+          borderColor: unavailableReason ? t.muted : t.line, backgroundColor: unavailableReason ? t.tint : t.surface,
+        }]}>
+          <OrganizerIcon name={icon} color={unavailableReason ? t.muted : t.accent} size={23} />
+        </View>
+        <Text style={[premiumTypography.label, { color: unavailableReason ? t.muted : t.text, textAlign: "center" }]}>{title}</Text>
+      </Pressable>
+      {showReason && unavailableReason && <Text accessibilityLiveRegion="polite"
+        style={[premiumTypography.body, { color: t.muted, textAlign: "center" }]}>{unavailableReason}</Text>}
+    </View>
   );
 }
 
@@ -419,6 +431,7 @@ const styles = StyleSheet.create({
   ticketCaption: { flex: 1, color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
   ticketValue: { color: "#FFFFFF", fontSize: 34, fontWeight: "900", letterSpacing: -1.1 },
   ticketMuted: { color: "#F2EEFF", fontSize: 13, lineHeight: 18 },
+  chartEmpty: { gap: 7, paddingVertical: 3 },
   chartValues: { borderWidth: 1, borderRadius: 16 },
   chartValuesToggle: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 7 },
   chartValuesList: { paddingHorizontal: 14, paddingBottom: 9, gap: 3 },
@@ -430,11 +443,11 @@ const styles = StyleSheet.create({
   filters: { borderWidth: 1, borderRadius: 16, padding: 5, gap: 5, flexDirection: "row", flexWrap: "wrap" },
   filter: { minHeight: 44, paddingHorizontal: 9, borderRadius: 10, justifyContent: "center", flexGrow: 1 },
   surface: { borderWidth: 1, borderRadius: 18, padding: 14, gap: 8 },
-  lifetime: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 8, gap: 3 },
   dateButton: { minHeight: 44, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, justifyContent: "center" },
   quickSection: { borderWidth: 1, borderRadius: 19, padding: 12, gap: 10 },
   quickRow: { flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 7 },
-  quickAction: { alignItems: "center", gap: 7, minHeight: 76 },
+  quickAction: { minWidth: 0, gap: 4 },
+  quickActionButton: { alignItems: "center", gap: 7, minHeight: 76, paddingVertical: 3 },
   quickIcon: { width: 44, height: 44, borderRadius: 18, borderWidth: 1, justifyContent: "center", alignItems: "center" },
   copilot: { borderRadius: 22, padding: 15, gap: 9, overflow: "hidden" },
 });

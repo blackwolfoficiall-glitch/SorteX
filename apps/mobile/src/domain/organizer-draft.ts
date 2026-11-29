@@ -7,6 +7,8 @@ export type OrganizerDraftFields = {
   description: string;
   shortDescription?: string;
   regulation: string;
+  promotionModality?: string;
+  authorizationNumber?: string;
   mainPrizeName: string;
   mainPrizeDescription: string;
   estimatedPrizeValue: string;
@@ -38,6 +40,10 @@ export type OrganizerDraftRecord = {
   description?: string | null;
   shortDescription?: string | null;
   regulation?: string | null;
+  promotionModality?: string | null;
+  authorizationNumber?: string | null;
+  authorizationRequired?: boolean;
+  editRevision?: number;
   mainPrizeName?: string | null;
   mainPrizeDescription?: string | null;
   estimatedPrizeValue?: number | string | null;
@@ -52,6 +58,89 @@ export type OrganizerDraftRecord = {
   salesStartAt?: string | null;
   salesEndAt?: string | null;
 };
+
+export const draftRegulationTemplate = [
+  "Organização: [informe quem organiza a campanha].",
+  "Participação: [descreva quem pode participar e como].",
+  "Período: [informe as datas de início e encerramento].",
+  "Prêmio e resultado: [descreva o prêmio, como o resultado será divulgado e como será feita a entrega].",
+  "Contato: [informe um canal para dúvidas].",
+].join("\n\n");
+
+const draftRegulationPrompts = draftRegulationTemplate.match(/\[.*?\]/g) ?? [];
+
+export function hasUnfilledDraftRegulationPrompt(value: string) {
+  return draftRegulationPrompts.some((prompt) => value.includes(prompt));
+}
+
+const draftIntegerFormat = new Intl.NumberFormat("pt-BR");
+const draftAmountFormat = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
+export function formatDraftCharacterCount(value: string) {
+  return draftIntegerFormat.format(Array.from(value).length);
+}
+
+export function draftSaveFeedback({
+  creationUncertain, busy, saved, dirty, copyOnly, existing,
+}: {
+  creationUncertain: boolean;
+  busy: boolean;
+  saved: boolean;
+  dirty: boolean;
+  copyOnly: boolean;
+  existing: boolean;
+}): { message: string; success?: boolean; error?: boolean } {
+  if (creationUncertain) return { message: "Confira a lista antes de tentar criar novamente.", error: true };
+  if (busy) return { message: "Salvando…" };
+  if (dirty) return { message: "Alterações não salvas." };
+  if (saved) return { message: copyOnly ? "Alterações salvas." : "Rascunho salvo.", success: true };
+  return { message: existing ? "Nenhuma alteração para salvar." : "O rascunho ainda não foi criado." };
+}
+
+export function draftReviewQuantities(fields: Pick<OrganizerDraftFields, "totalNumbers" | "numberPrice">) {
+  const quantity = /^[0-9]+$/.test(fields.totalNumbers.trim()) ? Number(fields.totalNumbers) : 0;
+  const amount = /^[0-9]+([.,][0-9]{1,2})?$/.test(fields.numberPrice.trim())
+    ? Number(fields.numberPrice.replace(",", ".")) : 0;
+  return {
+    quantity: quantity >= 1 && quantity <= 10_000_000 ? draftIntegerFormat.format(quantity) : "Não informadas",
+    amount: amount >= 0.01 && amount <= 999_999_999_999.99
+      ? draftAmountFormat.format(amount) : "Não informado",
+  };
+}
+
+export type OrganizerPromotionModality = {
+  key: string;
+  label: string;
+  authorizationRequired: boolean;
+};
+
+export async function listOrganizerPromotionModalities(api: OrganizerApi): Promise<OrganizerPromotionModality[]> {
+  const data = await api.request<{ modalities?: unknown }>("/campaigns/modalities");
+  if (!Array.isArray(data.modalities) || !data.modalities.every((item) =>
+    item && typeof item.key === "string" && /^[a-z0-9][a-z0-9_-]{0,47}$/.test(item.key) &&
+    typeof item.label === "string" && item.label.length > 0 &&
+    typeof item.authorizationRequired === "boolean")) {
+    throw new Error("Não foi possível confirmar as modalidades da campanha.");
+  }
+  return data.modalities;
+}
+
+export function canGuardCampaignEdit(record: OrganizerDraftRecord) {
+  return typeof record.editRevision === "number" && Number.isSafeInteger(record.editRevision) &&
+    record.editRevision >= 0 && record.editRevision <= 2147483646;
+}
+
+function requireCampaignEditRevision(record: OrganizerDraftRecord) {
+  if (!canGuardCampaignEdit(record)) {
+    throw new Error("Não foi possível confirmar a versão do rascunho para salvar. Atualize o editor ou use o painel web.");
+  }
+  return record.editRevision!;
+}
+
+export function confirmedCampaignEdit(before: OrganizerDraftRecord | undefined, after: OrganizerDraftRecord) {
+  return !before || (canGuardCampaignEdit(before) &&
+    after.editRevision === before.editRevision! + 1);
+}
 
 const amountInput = (value?: number | string | null) =>
   value == null ? "" : String(value).replace(".", ",");
@@ -78,6 +167,8 @@ export function draftFields(record: OrganizerDraftRecord): OrganizerDraftFields 
     description: record.description ?? "",
     ...(record.shortDescription == null ? {} : { shortDescription: record.shortDescription }),
     regulation: record.regulation ?? "",
+    ...(record.promotionModality == null ? {} : { promotionModality: record.promotionModality }),
+    ...(record.authorizationNumber == null ? {} : { authorizationNumber: record.authorizationNumber }),
     mainPrizeName: record.mainPrizeName ?? "",
     mainPrizeDescription: record.mainPrizeDescription ?? "",
     estimatedPrizeValue: amountInput(record.estimatedPrizeValue),
@@ -158,6 +249,7 @@ function optionalAmount(value: string, invalidMessage: string, minimum: number) 
 export function draftPayload(fields: OrganizerDraftFields, current?: OrganizerDraftRecord) {
   const copy = campaignCopy(fields);
   const previous = current ? draftFields(current) : undefined;
+
   const changed = (key: keyof OrganizerDraftFields) => fields[key]?.trim() !== previous?.[key]?.trim();
   const quantity = fields.totalNumbers.trim();
   const price = fields.numberPrice.trim();
@@ -200,7 +292,17 @@ export function draftPayload(fields: OrganizerDraftFields, current?: OrganizerDr
   if (changed("drawRuleTemplateId") && rule && !mayChooseOrganizerDrawTemplate(current))
     throw new Error("A regra existente é protegida neste editor. Consulte o painel web.");
 
+  const modality = fields.promotionModality?.trim();
+  const authorizationNumber = fields.authorizationNumber?.trim();
+  if (modality && !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(modality))
+    throw new Error("Selecione uma modalidade disponível.");
+  if (authorizationNumber && (authorizationNumber.length > 80 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(authorizationNumber)))
+    throw new Error("Digite o número de autorização em uma única linha.");
   return {
+    ...((modality || previous?.promotionModality) && changed("promotionModality")
+      ? { promotionModality: modality || null } : {}),
+    ...((authorizationNumber || previous?.authorizationNumber) && changed("authorizationNumber")
+      ? { authorizationNumber: authorizationNumber || null } : {}),
     ...(changed("title") ? { title: copy.title } : {}),
     ...(changed("description") ? { description: copy.description } : {}),
     ...(fields.shortDescription !== undefined && changed("shortDescription") ? { shortDescription: fields.shortDescription.trim() } : {}),
@@ -225,10 +327,13 @@ export function saveOrganizerDraft(
   draft?: OrganizerDraftRecord,
 ) {
   if (draft && draft.status !== "DRAFT") throw new Error("Este editor salva somente rascunhos.");
+  if (fields.regulation.trim() !== (draft?.regulation ?? "").trim() &&
+      hasUnfilledDraftRegulationPrompt(fields.regulation))
+    throw new Error("Complete ou remova as instruções do modelo no regulamento antes de salvar.");
   const payload = draftPayload(fields, draft);
   if (draft && Object.keys(payload).length === 0) return Promise.resolve(draft);
   return draft
-    ? api.request<OrganizerDraftRecord>(`/campaigns/${encodeURIComponent(draft.id)}`, "PATCH", payload)
+    ? api.request<OrganizerDraftRecord>(`/campaigns/${encodeURIComponent(draft.id)}`, "PATCH", { ...payload, expectedEditRevision: requireCampaignEditRevision(draft) })
     : api.request<OrganizerDraftRecord>("/campaigns", "POST", payload);
 }
 
@@ -253,6 +358,6 @@ export function saveOrganizerCampaign(
   };
   if (Object.keys(changes).length === 0) return Promise.resolve(campaign);
   return api.request<OrganizerDraftRecord>(
-    `/campaigns/${encodeURIComponent(campaign.id)}`, "PATCH", changes,
+    `/campaigns/${encodeURIComponent(campaign.id)}`, "PATCH", { ...changes, expectedEditRevision: requireCampaignEditRevision(campaign) },
   );
 }

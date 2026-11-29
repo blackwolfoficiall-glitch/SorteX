@@ -1,4 +1,8 @@
 import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
+import {
   BadRequestException,
   ForbiddenException,
   Injectable,
@@ -20,6 +24,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { OrganizerStorageService } from '../organizers/organizer-storage.service';
 import type { UploadedOrganizerFile } from '../organizers/types/uploaded-file.type';
 import {
+  DASHBOARD_TIME_ZONE,
+  dashboardInstantIso,
   type DashboardPeriodQuery,
   validateDashboardPeriod,
 } from './dashboard-period';
@@ -141,10 +147,26 @@ export class OrganizerPlatformService {
 
   async dashboardPeriod(user: AuthenticatedUser, query: DashboardPeriodQuery) {
     this.organizer(user);
-    // Keep the civil-day validation and the last eligible confirmation
-    // aligned even if the request spans midnight in São Paulo.
+    // Validation and confirmation cutoff share one observation instant.
     const now = new Date();
     const period = validateDashboardPeriod(query, now);
+    const { timeZone, start, end } = period;
+    const groupBy = query.groupBy ?? 'day';
+    const extended =
+      query.timezone !== undefined || query.groupBy !== undefined;
+    if (groupBy !== 'day' && groupBy !== 'month')
+      throw new BadRequestException('groupBy deve ser day ou month.');
+    // ICU validates/canonicalizes the IANA name; PostgreSQL must recognize
+    // that same name before we use it for boundaries and bucket labels.
+    if (timeZone !== DASHBOARD_TIME_ZONE) {
+      const recognized = await this.prisma.$queryRaw<Array<{ name: string }>>`
+        SELECT name FROM pg_timezone_names WHERE name = ${timeZone}
+      `;
+      if (!recognized.length)
+        throw new BadRequestException(
+          'Fuso horário não reconhecido. Use um nome IANA, como America/Sao_Paulo.',
+        );
+    }
     type PeriodMetrics = {
       summary: {
         grossRevenue: number;
@@ -154,29 +176,75 @@ export class OrganizerPlatformService {
         paidOrders: number;
       };
       revenueHistory: Array<{ date: string; revenue: number }>;
+      startInstant: Date;
+      endExclusive: Date;
     };
-    // Prisma stores confirmedAt as timestamp (without time zone) in UTC.
-    // Use local civil bounds converted to UTC and group back into the same
-    // local days. One scoped statement guarantees a consistent snapshot and
-    // returns only aggregates, never buyer or purchase rows.
+    // confirmedAt is timestamp without time zone in UTC. Work with an
+    // exclusive next-midnight bound so the last local millisecond is included
+    // even when the day is not 24 hours. PostgreSQL's default conversion
+    // selects the later occurrence of a repeated midnight; prefer the
+    // earlier candidate only if it round-trips to that same wall time.
     const [metrics] = await this.prisma.$queryRaw<PeriodMetrics[]>`
-      WITH paid AS (
+      WITH profile AS (
+        SELECT ${start}::date AS first_day, ${end}::date AS last_day,
+          ${timeZone}::text AS zone, ${groupBy}::text AS granularity
+      ),
+      wall_midnights AS (
+        SELECT p.zone, d.boundary, d.wall_time
+        FROM profile p
+        CROSS JOIN LATERAL (
+          VALUES ('start', p.first_day::timestamp),
+                 ('end', (p.last_day + 1)::timestamp)
+        ) AS d(boundary, wall_time)
+      ),
+      candidates AS (
+        SELECT boundary, wall_time, zone,
+          (wall_time AT TIME ZONE zone) AT TIME ZONE 'UTC' AS normal_utc,
+          (((wall_time - INTERVAL '2 days') AT TIME ZONE zone)
+            AT TIME ZONE 'UTC') + INTERVAL '2 days' AS prior_offset_utc
+        FROM wall_midnights
+      ),
+      resolved AS (
+        SELECT boundary, LEAST(normal_utc, CASE
+          WHEN (prior_offset_utc AT TIME ZONE 'UTC') AT TIME ZONE zone = wall_time
+          THEN prior_offset_utc END) AS utc
+        FROM candidates
+      ),
+      bounds AS (
+        SELECT MAX(utc) FILTER (WHERE boundary = 'start') AS start_utc,
+          MAX(utc) FILTER (WHERE boundary = 'end') AS end_utc
+        FROM resolved
+      ),
+      paid AS (
         SELECT p."buyerId", p.total, p.quantity,
-          ((p."confirmedAt" AT TIME ZONE 'UTC') AT TIME ZONE ${period.timeZone})::date AS day
+          date_trunc(profile.granularity,
+            (p."confirmedAt" AT TIME ZONE 'UTC') AT TIME ZONE profile.zone)::date AS bucket
         FROM "Purchase" AS p
         JOIN "Campaign" AS c ON c.id = p."campaignId"
+        CROSS JOIN profile
+        CROSS JOIN bounds
         WHERE c."organizerId" = ${user.id}
           AND p.status = 'PAID'
-          AND p."confirmedAt" >=
-            ((${period.start}::date::timestamp AT TIME ZONE ${period.timeZone}) AT TIME ZONE 'UTC')
-          AND p."confirmedAt" <
-            (((${period.end}::date + 1)::timestamp AT TIME ZONE ${period.timeZone}) AT TIME ZONE 'UTC')
+          AND p."confirmedAt" >= bounds.start_utc
+          AND p."confirmedAt" < bounds.end_utc
           AND p."confirmedAt" <= (${now.toISOString()}::timestamptz AT TIME ZONE 'UTC')
       ),
-      daily AS (
-        SELECT day, SUM(total) AS revenue
-        FROM paid
-        GROUP BY day
+      totals_by_bucket AS (
+        SELECT bucket, SUM(total) AS revenue FROM paid GROUP BY bucket
+      ),
+      buckets AS (
+        SELECT bucket, revenue FROM totals_by_bucket WHERE NOT ${extended}::boolean
+        UNION ALL
+        SELECT civil.bucket::date, COALESCE(totals_by_bucket.revenue, 0)
+        FROM profile
+        CROSS JOIN LATERAL generate_series(
+          date_trunc(profile.granularity, profile.first_day::timestamp),
+          date_trunc(profile.granularity, profile.last_day::timestamp),
+          CASE WHEN profile.granularity = 'month' THEN INTERVAL '1 month'
+            ELSE INTERVAL '1 day' END
+        ) AS civil(bucket)
+        LEFT JOIN totals_by_bucket ON totals_by_bucket.bucket = civil.bucket::date
+        WHERE ${extended}::boolean
       )
       SELECT jsonb_build_object(
         'grossRevenue', COALESCE(SUM(total), 0),
@@ -186,13 +254,35 @@ export class OrganizerPlatformService {
         'paidOrders', COUNT(*)
       ) AS summary, COALESCE((
         SELECT jsonb_agg(
-          jsonb_build_object('date', to_char(day, 'YYYY-MM-DD'), 'revenue', revenue)
-          ORDER BY day
-        ) FROM daily
-      ), '[]'::jsonb) AS "revenueHistory"
+          jsonb_build_object('date', to_char(bucket, 'YYYY-MM-DD'), 'revenue', revenue)
+          ORDER BY bucket
+        ) FROM buckets
+      ), '[]'::jsonb) AS "revenueHistory",
+      (SELECT start_utc AT TIME ZONE 'UTC' FROM bounds) AS "startInstant",
+      (SELECT end_utc AT TIME ZONE 'UTC' FROM bounds) AS "endExclusive"
       FROM paid
     `;
-    return { version: 1 as const, period, ...metrics };
+    const { summary, revenueHistory, startInstant, endExclusive } = metrics;
+    if (startInstant.getTime() >= endExclusive.getTime())
+      throw new BadRequestException(
+        'O intervalo não contém dias válidos no fuso horário selecionado.',
+      );
+    if (!extended)
+      return { version: 1 as const, period, summary, revenueHistory };
+    return {
+      version: 2 as const,
+      period: {
+        ...period,
+        groupBy,
+        startAt: dashboardInstantIso(startInstant, timeZone),
+        endAt: dashboardInstantIso(
+          new Date(endExclusive.getTime() - 1),
+          timeZone,
+        ),
+      },
+      summary,
+      revenueHistory,
+    };
   }
 
   listPlans() {
@@ -1054,6 +1144,9 @@ export class OrganizerPlatformService {
           throw new NotFoundException(
             'Mini Campanha não encontrada ou indisponível.',
           );
+        assertCampaignOperable(
+          await lockCampaignOperation(tx, item.mainCampaignId),
+        );
         const now = new Date();
         if (item.startsAt && item.startsAt > now)
           throw new BadRequestException(
@@ -1186,15 +1279,21 @@ export class OrganizerPlatformService {
       throw new BadRequestException(
         'Mini Campanha finalizada não pode ser republicada.',
       );
-    const updated = await this.prisma.miniCampaign.update({
-      where: { id },
-      data: {
-        status,
-        ...(action === 'publish'
-          ? { publishedAt: current.publishedAt ?? new Date() }
-          : {}),
-        ...(action === 'finish' ? { finishedAt: new Date() } : {}),
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (action === 'publish')
+        assertCampaignOperable(
+          await lockCampaignOperation(tx, current.mainCampaignId),
+        );
+      return tx.miniCampaign.update({
+        where: { id },
+        data: {
+          status,
+          ...(action === 'publish'
+            ? { publishedAt: current.publishedAt ?? new Date() }
+            : {}),
+          ...(action === 'finish' ? { finishedAt: new Date() } : {}),
+        },
+      });
     });
     await this.audit(
       this.prisma,
@@ -1252,6 +1351,9 @@ export class OrganizerPlatformService {
         'O resultado desta Mini Campanha já foi registrado.',
       );
     const result = await this.prisma.$transaction(async (tx) => {
+      assertCampaignOperable(
+        await lockCampaignOperation(tx, current.mainCampaignId),
+      );
       const created = await tx.miniCampaignResult.create({
         data: {
           miniCampaignId: id,

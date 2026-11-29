@@ -1,4 +1,4 @@
-import React, { useId, type ReactNode } from "react";
+import React, { createContext, useContext, useId, useMemo, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -14,8 +14,8 @@ import {
 } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { StatusBar } from "expo-status-bar";
-import { SafeAreaView } from "react-native-safe-area-context";
-import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import Svg, { Defs, LinearGradient, Polyline, Rect, Stop } from "react-native-svg";
 
 import {
   premiumGradientStops,
@@ -31,6 +31,30 @@ export function usePremiumTheme() {
 
 export const premiumTypography = StyleSheet.create(premiumTextTokens);
 export const premiumShadow = premiumShadowTokens;
+// Interactive boundaries have 3:1 contrast against both page and panel.
+const controlBorder = (dark: boolean) => dark ? "#796A94" : "#8E7CA8";
+
+const organizerDock = createContext<{ height: number; reportHeight: (height: number) => void } | null>(null);
+export function PremiumDockProvider({ children }: { children: ReactNode }) {
+  const [measured, reportHeight] = useState(0);
+  const { bottom } = useSafeAreaInsets();
+  const height = measured || 71 + Math.max(6, bottom);
+  const value = useMemo(() => ({ height, reportHeight }), [height]);
+  return <organizerDock.Provider value={value}>{children}</organizerDock.Provider>;
+}
+export function usePremiumDock() {
+  return useContext(organizerDock);
+}
+
+export function PremiumBackButton({ onPress }: { onPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel="Voltar"
+    onPress={onPress} style={({ pressed }) => [styles.backButton, { backgroundColor: pressed ? "#332450" : "#14102AE8" }]}>
+    <Svg width={20} height={20} viewBox="0 0 24 24" accessible={false}>
+      <Polyline points="15,4 7,12 15,20" stroke="#FFFFFF" strokeWidth={2.5}
+        fill="none" strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  </Pressable>;
+}
 
 export function PremiumGradient({
   from = premiumGradientStops.from,
@@ -40,22 +64,26 @@ export function PremiumGradient({
   to?: string;
 }) {
   const id = "gradient-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const [size, setSize] = useState({ width: 0, height: 0 });
   return (
     <View
       pointerEvents="none"
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       style={StyleSheet.absoluteFill}
+      onLayout={({ nativeEvent: { layout: { width, height } } }) => {
+        setSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
+      }}
     >
-      <Svg width="100%" height="100%">
+      {size.width > 0 && size.height > 0 && <Svg width={size.width} height={size.height} viewBox={`0 0 ${size.width} ${size.height}`}>
         <Defs>
           <LinearGradient id={id} x1="0%" x2="100%" y1="10%" y2="100%">
             <Stop offset="0" stopColor={from} />
             <Stop offset="1" stopColor={to} />
           </LinearGradient>
         </Defs>
-        <Rect width="100%" height="100%" fill={`url(#${id})`} />
-      </Svg>
+        <Rect width={size.width} height={size.height} fill={`url(#${id})`} />
+      </Svg>}
     </View>
   );
 }
@@ -75,8 +103,12 @@ export function PremiumPage({
 }) {
   const t = usePremiumTheme();
   const focused = useIsFocused();
+  const dock = usePremiumDock();
   const body = (
-    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <ScrollView
+      contentContainerStyle={[styles.content, !top && styles.stackContent, dock && { paddingBottom: dock.height + 16 }]}
+      scrollIndicatorInsets={dock ? { bottom: dock.height } : undefined}
+      keyboardShouldPersistTaps="handled">
       {title && (
         <Text accessibilityRole="header" style={[premiumTypography.title, { color: t.text }]}>
           {title}
@@ -91,7 +123,7 @@ export function PremiumPage({
         "left",
         "right",
         ...(top ? ["top" as const] : []),
-        ...(bottom ? ["bottom" as const] : []),
+        ...(bottom && !dock ? ["bottom" as const] : []),
       ]}
       style={{ flex: 1, backgroundColor: t.bg }}
     >
@@ -137,7 +169,7 @@ export function PremiumButton({
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
-        { backgroundColor: filled ? t.purple : t.surface, borderColor: filled ? t.purple : t.line },
+        { backgroundColor: filled ? t.purple : t.surface, borderColor: filled ? t.purple : controlBorder(t.dark) },
         (pressed || disabled || busy) && { opacity: 0.65 },
       ]}
     >
@@ -205,7 +237,7 @@ export function PremiumField({ label, ...props }: TextInputProps & { label: stri
         {...props}
         style={[
           styles.field,
-          { color: t.text, backgroundColor: t.bg, borderColor: t.line },
+          { color: t.text, backgroundColor: t.bg, borderColor: controlBorder(t.dark) },
           props.multiline && styles.multiline,
           props.editable === false && { opacity: 0.65 },
           props.style,
@@ -235,7 +267,7 @@ export function PremiumChoice({
         styles.choice,
         {
           backgroundColor: selected ? t.tint : t.surface,
-          borderColor: selected ? t.accent : t.line,
+          borderColor: selected ? t.accent : controlBorder(t.dark),
         },
       ]}
     >
@@ -255,6 +287,8 @@ const styles = StyleSheet.create({
     width: "100%",
     alignSelf: "center",
   },
+  stackContent: { paddingTop: 22 },
+  backButton: { width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center" },
   glow: {
     position: "absolute",
     left: -36,

@@ -30,6 +30,9 @@ export type Payment = {
   cardBrand: string | null;
   installments: number | null;
   expiresAt: string | null;
+  /** Expiry confirmed by the provider, never the local reservation deadline. */
+  pixExpiresAt?: string | null;
+  serverNow?: string;
   approvedAt: string | null;
   rejectedAt: string | null;
   failureReason: string | null;

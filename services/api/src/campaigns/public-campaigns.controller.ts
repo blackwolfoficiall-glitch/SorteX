@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Header,
   Param,
   Query,
   Res,
@@ -23,11 +24,13 @@ export class PublicCampaignsController {
   ) {}
 
   @Get()
+  @Header('Cache-Control', 'no-store')
   list(@Query() query: ListPublicCampaignsDto) {
     return this.campaignsService.listPublic(query.category);
   }
 
   @Get('organizers/:organizerId/profile')
+  @Header('Cache-Control', 'no-store')
   organizerProfile(@Param('organizerId') organizerId: string) {
     return this.campaignsService.getPublicOrganizerProfile(organizerId);
   }
@@ -56,11 +59,13 @@ export class PublicCampaignsController {
   }
 
   @Get(':slug/milestones')
+  @Header('Cache-Control', 'no-store')
   milestones(@Param('slug') slug: string) {
     return this.milestonesService.listPublic(slug);
   }
 
   @Get(':slug')
+  @Header('Cache-Control', 'no-store')
   get(@Param('slug') slug: string) {
     return this.campaignsService.getPublic(slug);
   }

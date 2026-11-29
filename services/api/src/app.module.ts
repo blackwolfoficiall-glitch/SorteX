@@ -8,6 +8,8 @@ import { OrganizersModule } from './organizers/organizers.module';
 import { CampaignsModule } from './campaigns/campaigns.module';
 import { PurchasesModule } from './purchases/purchases.module';
 import { PaymentsModule } from './payments/payments.module';
+import { PaymentReviewsModule } from './payment-reviews/payment-reviews.module';
+import { BlockedPaymentReportsModule } from './blocked-payment-reports/blocked-payment-reports.module';
 import { DrawsModule } from './draws/draws.module';
 import { FinanceModule } from './finance/finance.module';
 import { AdminModule } from './admin/admin.module';
@@ -29,6 +31,8 @@ import { LegalModule } from './legal/legal.module';
     CampaignsModule,
     PurchasesModule,
     PaymentsModule,
+    PaymentReviewsModule,
+    BlockedPaymentReportsModule,
     DrawsModule,
     FinanceModule,
     AdminModule,

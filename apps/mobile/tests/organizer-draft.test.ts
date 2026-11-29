@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { draftWizardStages, changedDraftFields, checkedWizardFields, confirmedDraftWrite } from "../src/domain/organizer-draft-wizard";
-import { draftFields, draftPayload, emptyOrganizerDraft, isEditableOrganizerCampaign,
+import { draftFields, draftPayload, draftRegulationTemplate, draftReviewQuantities, draftSaveFeedback, emptyOrganizerDraft,
+  formatDraftCharacterCount, confirmedCampaignEdit, listOrganizerPromotionModalities, hasUnfilledDraftRegulationPrompt, isEditableOrganizerCampaign,
   listOrganizerDrawTemplates, mayChooseOrganizerDrawTemplate, saveOrganizerCampaign, saveOrganizerDraft } from "../src/domain/organizer-draft";
 
 test("organizer draft converts pt-BR monetary values and preserves editable fields", () => {
@@ -22,13 +24,13 @@ test("only title is needed while saving initial partial drafts", async () => {
   const requestBodies: unknown[] = [];
   const api = { request: async <T>(_path: string, _method?: string, body?: unknown) => {
     requestBodies.push(body);
-    return { id: "draft", title: "Campanha sintética", status: "DRAFT" } as T;
+    return { id: "draft", title: "Campanha sintética", status: "DRAFT", editRevision: 0 } as T;
   } };
   const initial = await saveOrganizerDraft(api, { ...emptyOrganizerDraft, title: "Campanha sintética" });
   await saveOrganizerDraft(api, { ...draftFields(initial), regulation: " Regulamento sintético " }, initial);
   assert.deepEqual(requestBodies, [
     { title: "Campanha sintética", description: "", mainPrizeName: "" },
-    { regulation: "Regulamento sintético" },
+    { regulation: "Regulamento sintético", expectedEditRevision: 0 },
   ]);
 });
 
@@ -118,7 +120,7 @@ test("published and paused organizer campaigns send only changed title and descr
     },
   };
   const campaign = { id: "campaign/public-copy", status: "PUBLISHED", title: "Título inicial",
-    description: "Descrição inicial", mainPrizeName: "Prêmio original", totalNumbers: 250, numberPrice: 0.12 };
+    editRevision: 2, description: "Descrição inicial", mainPrizeName: "Prêmio original", totalNumbers: 250, numberPrice: 0.12 };
   await saveOrganizerCampaign(api, { ...draftFields(campaign), description: " Descrição editada ",
     shortDescription: " Resumo editado ", numberPrice: "70,00", totalNumbers: "900", mainPrizeName: "Não sobrescrever",
     regulation: "Não alterar", drawDate: "Data inválida ignorada no modo texto", drawRuleTemplateId: "Não mudar" }, campaign);
@@ -126,8 +128,8 @@ test("published and paused organizer campaigns send only changed title and descr
   await saveOrganizerCampaign(api, { ...draftFields(paused), title: " Título editado " }, paused);
   await saveOrganizerCampaign(api, draftFields(campaign), campaign);
   assert.deepEqual(calls, [
-    { path: "/campaigns/campaign%2Fpublic-copy", method: "PATCH", body: { description: "Descrição editada", shortDescription: "Resumo editado" } },
-    { path: "/campaigns/campaign%2Fpublic-copy", method: "PATCH", body: { title: "Título editado" } },
+    { path: "/campaigns/campaign%2Fpublic-copy", method: "PATCH", body: { description: "Descrição editada", shortDescription: "Resumo editado", expectedEditRevision: 2 } },
+    { path: "/campaigns/campaign%2Fpublic-copy", method: "PATCH", body: { title: "Título editado", expectedEditRevision: 2 } },
   ]);
 });
 
@@ -246,4 +248,90 @@ test("sales closing persists with the existing local-time contract and never res
     if (old === undefined) delete process.env.TZ;
     else process.env.TZ = old;
   }
+});
+
+test("draft text examples do not confuse a regulation outline or reference with a verified certificate", async () => {
+  const calls: unknown[] = [];
+  const api = { request: async <T>(_path: string, _method?: string, body?: unknown) => {
+    calls.push(body);
+    return { id: "d", title: "Teste", status: "DRAFT" } as T;
+  } };
+  const fields = { ...emptyOrganizerDraft, title: "Teste", regulation: draftRegulationTemplate };
+  assert.equal(hasUnfilledDraftRegulationPrompt(fields.regulation), true);
+  assert.doesNotThrow(() => checkedWizardFields("info", fields));
+  assert.throws(() => saveOrganizerDraft(api, fields), /Complete ou remova/);
+  assert.deepEqual(calls, []);
+  const regulation = "Meu próprio regulamento.";
+  assert.throws(() => draftPayload({ ...fields, regulation, authorizationNumber: "XX/321\nlinha extra" }), /uma única linha/);
+  await saveOrganizerDraft(api, { ...fields, regulation, promotionModality: "teste", authorizationNumber: "  REF-42/2026 " });
+  assert.deepEqual(calls, [{ title: "Teste", description: "", mainPrizeName: "", regulation,
+    authorizationNumber: "REF-42/2026", promotionModality: "teste" }]);
+
+});
+
+test("draft counters and review present localized numbers without altering the numeric inputs", () => {
+  assert.equal(formatDraftCharacterCount("a".repeat(1_001)), "1.001");
+  assert.equal(formatDraftCharacterCount("🎁"), "1");
+  assert.deepEqual(draftReviewQuantities({ totalNumbers: "1000000", numberPrice: "1234,56" }), {
+    quantity: "1.000.000",
+    amount: new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(1234.56),
+  });
+  assert.deepEqual(draftReviewQuantities({ totalNumbers: "1e6", numberPrice: "2,001" }), {
+    quantity: "Não informadas", amount: "Não informado",
+  });
+});
+
+test("persistent save status is announced only after a confirmed write of the currently viewed draft", () => {
+  const source = readFileSync(new URL("../src/components/NativeOrganizerDraft.tsx", import.meta.url), "utf8");
+  assert.match(source, /await saveOrganizerCampaign[\s\S]*?if \(!active\.current \|\| !sameAccount\(\)\) return;[\s\S]*?confirmedDraftWrite[\s\S]*?setSaved\(result !== baseline\)/);
+  const empty = { creationUncertain: false, busy: false, saved: false, dirty: false, copyOnly: false, existing: false };
+  assert.deepEqual(draftSaveFeedback(empty), { message: "O rascunho ainda não foi criado." });
+  assert.deepEqual(draftSaveFeedback({ ...empty, existing: true }), { message: "Nenhuma alteração para salvar." });
+  assert.deepEqual(draftSaveFeedback({ ...empty, busy: true, dirty: true }), { message: "Salvando…" });
+  assert.deepEqual(draftSaveFeedback({ ...empty, saved: true, dirty: true }), { message: "Alterações não salvas." });
+  assert.deepEqual(draftSaveFeedback({ ...empty, saved: true }), { message: "Rascunho salvo.", success: true });
+  assert.deepEqual(draftSaveFeedback({ ...empty, saved: true, copyOnly: true }), { message: "Alterações salvas.", success: true });
+  assert.deepEqual(draftSaveFeedback({ ...empty, creationUncertain: true, saved: true }), {
+    message: "Confira a lista antes de tentar criar novamente.", error: true,
+  });
+});
+
+test("editor exit preserves dirty fields on network failure and clears only after confirmed save", async () => {
+  const baseline = { id: "d", status: "DRAFT", title: "Original", editRevision: 0 };
+  const untouched = draftFields(baseline);
+  const fields = { ...untouched, title: "Edição mantida", authorizationNumber: "AUT/777" };
+  assert.equal(changedDraftFields(untouched, baseline), false);
+  assert.equal(changedDraftFields(fields, baseline), true);
+  const request = async <T>() => { throw new Error("Sem conexão"); };
+  await assert.rejects(saveOrganizerDraft({ request }, fields, baseline), /Sem conexão/);
+  assert.equal(changedDraftFields(fields, baseline), true);
+  const confirmed = { ...baseline, title: fields.title, authorizationNumber: "AUT/777", editRevision: 1 };
+  assert.equal(confirmedCampaignEdit(baseline, baseline), false);
+  assert.equal(confirmedCampaignEdit(baseline, confirmed), true);
+  assert.equal(changedDraftFields(fields, confirmed), false);
+  const source = readFileSync(new URL("../src/components/NativeOrganizerDraft.tsx", import.meta.url), "utf8");
+  assert.match(source, /usePreventRemove\(dirty \|\| busy \|\| coverBusy/);
+  assert.match(source, /Sair sem salvar\?", "Suas alterações serão perdidas\."/);
+  assert.match(source, /Continuar editando[\s\S]*Sair sem salvar[\s\S]*navigation.dispatch\(data.action\)/);
+  assert.match(source, /cause.status === 412[\s\S]*Suas alterações continuam no formulário/);
+});
+
+test("editor refuses an unconditional write without a confirmed revision and uses the server catalog", async () => {
+  const old = { id: "d", status: "DRAFT", title: "Original" };
+  const writes: unknown[] = [];
+  const api = { request: async <T>(path: string, method?: string, body?: unknown) => {
+    if (path === "/campaigns/modalities") return { modalities: [{ key: "teste", label: "Teste", authorizationRequired: false }] } as T;
+    writes.push({ path, method, body });
+    return { ...old, editRevision: 1 } as T;
+  } };
+  assert.throws(() => saveOrganizerDraft(api, { ...draftFields(old), title: "Mudou" }, old), /confirmar a versão/);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await listOrganizerPromotionModalities(api), [{ key: "teste", label: "Teste", authorizationRequired: false }]);
+  await saveOrganizerDraft(api, { ...draftFields(old), title: "Mudou" }, { ...old, editRevision: 0 });
+  assert.deepEqual(writes, [{ path: "/campaigns/d", method: "PATCH", body: { title: "Mudou", expectedEditRevision: 0 } }]);
+});
+
+test("buyer campaign shows its organizer-provided reference next to the public regulation", () => {
+  const source = readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+  assert.match(source, /Regulamento[\s\S]*?publicDetail\?\.authorizationNumber[\s\S]*?Número informado pelo organizador/);
 });

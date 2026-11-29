@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { loadOrganizerFinanceDashboard } from "@/lib/finance/load-organizer-finance-dashboard";
+import { organizerLedgerStatusLabel } from '../../../../../packages/contracts/src/organizer-ledger';
 import PremiumScope from "@/components/premium/PremiumScope";
 import {
   Area,
@@ -75,6 +76,20 @@ const dateTime = new Intl.DateTimeFormat("pt-BR", {
   dateStyle: "short",
   timeStyle: "short",
 });
+const legacyEntryNames: Record<string, string> = {
+  GROSS_SALE: 'Venda bruta registrada',
+  PLATFORM_FEE: 'Taxa SorteX registrada',
+  GATEWAY_FEE: 'Taxa de processamento registrada',
+  ORGANIZER_NET_REVENUE: 'Valor líquido estimado da venda',
+  REFUND: 'Estorno informado',
+  CHARGEBACK: 'Contestação registrada',
+  BONUS: 'Bônus registrado',
+  MONTHLY_PLAN_FEE: 'Taxa de plano registrada',
+  CAMPAIGN_FEE_WAIVER: 'Isenção de taxa registrada',
+  PLATFORM_REVENUE: 'Receita da plataforma registrada',
+};
+const entryLabel = (type: string) =>
+  Object.hasOwn(legacyEntryNames, type) ? legacyEntryNames[type] : 'Lançamento registrado';
 const card = "sx-premium-surface sx-finance-panel";
 
 export default function FinanceDashboard() {
@@ -111,7 +126,7 @@ export default function FinanceDashboard() {
           {state.kind === "loading" ? (
             <div className={card} role="status">
               <LoaderCircle className="sx-finance-loader" size={21} aria-hidden="true" />
-              <p>Consultando saldo, taxas e extrato…</p>
+              <p>Consultando vendas, taxas e registros…</p>
             </div>
           ) : (
             <div className={card}>
@@ -146,7 +161,7 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
     const end = period === "custom" && endDate ? new Date(`${endDate}T23:59:59.999`) : now;
     return entries.filter((entry) => {
       const date = new Date(entry.createdAt);
-      return (!start || date >= start) && date <= end;
+      return !entry.type.startsWith("PAYOUT_") && entry.type !== "MANUAL_ADJUSTMENT" && (!start || date >= start) && date <= end;
     });
   }, [entries, period, startDate, endDate, invalidRange]);
 
@@ -188,10 +203,10 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
   function exportExcel() {
     const rows = filteredEntries.map((entry) => [
       dateTime.format(new Date(entry.createdAt)),
-      entry.description,
+      entryLabel(entry.type),
       entry.campaign?.title ?? "",
       entry.direction === "CREDIT" ? "Receita" : "Despesa",
-      entry.status,
+      organizerLedgerStatusLabel(entry.status),
       entry.amount.toFixed(2).replace(".", ","),
     ]);
     const note = partial
@@ -223,24 +238,20 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
         </div>
       </FinanceHeader>
 
-      <section className="sx-finance-distribution" aria-label="Posição contábil interna">
+      <section className="sx-finance-distribution" aria-label="Vendas e taxas">
         <div className="sx-premium-ticket sx-finance-ticket">
-          <span className="sx-finance-ticket-icon"><Wallet size={21} aria-hidden="true" /></span>
+          <span className="sx-finance-ticket-icon"><Landmark size={21} aria-hidden="true" /></span>
           <div>
-            <h2>Disponibilidade no controle interno</h2>
-            <p className="sx-finance-ticket-amount">{money(balance.available)}</p>
-            <p className="sx-finance-ticket-detail">Posição contábil da SorteX, não um saldo bancário. Confira recebimentos e prazos de liquidação diretamente no seu gateway.</p>
+            <h2>Vendas brutas registradas</h2>
+            <p className="sx-finance-ticket-amount">{money(balance.gross)}</p>
+            <p className="sx-finance-ticket-detail">Consulte recebimentos e valores disponíveis no seu gateway.</p>
           </div>
-          <dl className="sx-finance-ticket-splits">
-            <div><dt>Pendente no controle</dt><dd>{money(balance.pending)}</dd></div>
-            <div><dt>Bloqueado no controle</dt><dd>{money(balance.blocked)}</dd></div>
-          </dl>
         </div>
         <dl className="sx-finance-metrics">
           <Metric icon={ReceiptText} label="Vendas do dia" value={overview.periods.today.gross} />
           <Metric icon={CalendarRange} label="Vendas do mês" value={overview.periods.currentMonth.gross} />
           <Metric icon={Landmark} label="Faturamento bruto acumulado" value={balance.gross} />
-          <Metric icon={Wallet} label="Receita líquida registrada acumulada" value={balance.net} />
+          <Metric icon={Wallet} label="Valor líquido estimado das vendas acumuladas" value={balance.net} />
         </dl>
       </section>
 
@@ -282,10 +293,10 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
       {!invalidRange && (
         <section className={card} aria-labelledby="sx-finance-period">
           <h2 className="sx-premium-section" id="sx-finance-period">Movimentos no recorte</h2>
-          <p className="sx-premium-muted" role="status">{filteredEntries.length} {filteredEntries.length === 1 ? "lançamento exibido" : "lançamentos exibidos"}. Bruto, líquido, taxas e estornos são lançamentos distintos, inclusive para um mesmo pagamento. Estes valores não devem ser somados entre si e não equivalem a saldo bancário nem a lucro.</p>
+          <p className="sx-premium-muted" role="status">{filteredEntries.length} {filteredEntries.length === 1 ? "lançamento exibido" : "lançamentos exibidos"}. Bruto, líquido, taxas e estornos são lançamentos distintos, inclusive para um mesmo pagamento. Estes valores não devem ser somados entre si e não comprovam valores recebidos nem representam lucro.</p>
           <dl className="sx-finance-period">
             <Summary label="Vendas brutas registradas" value={totals.grossSales} tone="positive" />
-            <Summary label="Receita líquida registrada" value={totals.netRevenue} tone="positive" />
+            <Summary label="Valor líquido estimado das vendas" value={totals.netRevenue} tone="positive" />
             <Summary label="Taxa SorteX no recorte" value={totals.platformFees} />
             <Summary label="Taxa do gateway registrada no recorte" value={totals.gatewayFees} />
             <Summary label="Estornos e contestações" value={totals.reversals} tone="negative" />
@@ -296,7 +307,7 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
       <div className="sx-finance-charts">
         <section className={card} aria-labelledby="sx-finance-history">
           <h2 className="sx-premium-section" id="sx-finance-history">Histórico financeiro</h2>
-          <p className="sx-premium-muted">Receita líquida registrada, com estornos e contestações exibidos separadamente no recorte.</p>
+          <p className="sx-premium-muted">Valor líquido estimado das vendas, com estornos e contestações exibidos separadamente no recorte.</p>
           {chart.length && chartSupported ? (
             <div className="sx-finance-chart">
               <ResponsiveContainer width="100%" height="100%" minWidth={0}>
@@ -310,12 +321,12 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
                   <CartesianGrid stroke="var(--sxp-line)" strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey="date" tick={{ fill: "var(--sxp-muted)", fontSize: 11 }} />
                   <YAxis width={42} tick={{ fill: "var(--sxp-muted)", fontSize: 11 }} />
-                  <Tooltip formatter={(value) => [money(Number(value)), "Receita líquida"]} contentStyle={{ background: "var(--sxp-surface)", borderColor: "var(--sxp-line)", color: "var(--sxp-text)", borderRadius: 12 }} />
+                  <Tooltip formatter={(value) => [money(Number(value)), "Valor líquido estimado"]} contentStyle={{ background: "var(--sxp-surface)", borderColor: "var(--sxp-line)", color: "var(--sxp-text)", borderRadius: 12 }} />
                   <Area type="monotone" dataKey="value" stroke="var(--sxp-accent)" fill="url(#sx-finance-gradient)" strokeWidth={3} isAnimationActive={false} />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
-          ) : <Empty>{invalidRange ? "Corrija as datas para visualizar o gráfico." : !chartSupported ? "Há valores fora do limite de precisão do gráfico neste recorte." : "Sem receita líquida registrada neste recorte."}</Empty>}
+          ) : <Empty>{invalidRange ? "Corrija as datas para visualizar o gráfico." : !chartSupported ? "Há valores fora do limite de precisão do gráfico neste recorte." : "Sem valor líquido estimado das vendas neste recorte."}</Empty>}
         </section>
 
         <section className={card} aria-labelledby="sx-finance-campaigns">
@@ -325,7 +336,7 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
             <ul className="sx-finance-ranking">
               {campaigns.slice(0, 6).map((campaign) => (
                 <li key={campaign.id}>
-                  <div className="sx-finance-row"><strong>{campaign.campaign.title}</strong><span>Líquido {money(campaign.netRevenue)}</span></div>
+                  <div className="sx-finance-row"><strong>{campaign.campaign.title}</strong><span>Líquido estimado {money(campaign.netRevenue)}</span></div>
                   <div className="sx-finance-track" aria-hidden="true"><div style={{ width: `${Math.max(0, Math.min(100, balance.gross > 0 ? (100 * campaign.grossRevenue) / balance.gross : 0))}%` }} /></div>
                   <p className="sx-premium-muted">Bruto {money(campaign.grossRevenue)} · SorteX {money(campaign.platformFees)} · Gateway {money(campaign.gatewayFees)}</p>
                 </li>
@@ -348,9 +359,9 @@ function FinanceContent({ overview, statement, campaigns }: Data) {
                 <li key={entry.id}>
                   <span className="sx-finance-entry-icon" data-tone={credit ? "positive" : "negative"}><Icon size={19} aria-hidden="true" /></span>
                   <div className="sx-finance-entry-description">
-                    <strong>{entry.description}</strong>
+                    <strong>{entryLabel(entry.type)}</strong>
                     <p className="sx-premium-muted">{entry.campaign?.title && <>{entry.campaign.title} · </>}<time dateTime={entry.createdAt}>{dateTime.format(date)}</time></p>
-                    <p className="sx-premium-muted">{entry.status}</p>
+                    <p className="sx-premium-muted">{organizerLedgerStatusLabel(entry.status)}</p>
                   </div>
                   <strong className="sx-finance-entry-value" data-tone={credit ? "positive" : "negative"}>
                     <span className="sr-only">{credit ? "Crédito" : "Débito"} </span>

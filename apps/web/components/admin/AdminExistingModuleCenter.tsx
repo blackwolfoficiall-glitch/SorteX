@@ -10,7 +10,7 @@ type Row = Record<string, unknown> & { id?: string };
 const config = {
   affiliates: {
     title: "Afiliados",
-    subtitle: "Afiliados, conversões e solicitações de repasse",
+    subtitle: "Afiliados, conversões e histórico de comissões",
     permission: "FINANCE_WRITE" as const,
   },
   crm: {
@@ -48,12 +48,12 @@ export default function AdminExistingModuleCenter({ mode }: { mode: Mode }) {
         setSummary({
           afiliados: affiliates.length,
           conversoes: conversions.length,
-          repasses: payouts.length,
+          registrosHistoricos: payouts.length,
         });
         setRows([
           ...affiliates.map((row) => ({ ...row, recordType: "Afiliado" })),
           ...conversions.map((row) => ({ ...row, recordType: "Conversão" })),
-          ...payouts.map((row) => ({ ...row, recordType: "Repasse" })),
+          ...payouts.map((row) => ({ ...row, recordType: "Registro histórico (consulta)" })),
         ]);
       } else {
         const base = mode === "crm" ? "crm" : "media";

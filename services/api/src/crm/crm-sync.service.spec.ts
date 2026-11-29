@@ -24,6 +24,9 @@ describe('CrmSyncService', () => {
   function tx() {
     return {
       payment: { findUnique: jest.fn().mockResolvedValue(payment) },
+      campaign: {
+        findUnique: jest.fn().mockResolvedValue({ publicationBlocked: false }),
+      },
       crmInteraction: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn(),

@@ -18,7 +18,7 @@ export default function FinanceiroPage() {
       <div className="rounded-3xl border bg-white p-6 shadow-sm">
         <h1 className="text-3xl font-bold">Configuração Financeira</h1>
         <p className="mt-2 text-zinc-500">
-          Esta versão não conecta sua conta de recebimento. Você pode continuar
+          A SorteX hospeda a campanha. O participante paga ao organizador pelo gateway. Esta versão de teste não conecta sua conta. Você pode continuar
           para o painel sem configurar um gateway.
         </p>
       </div>

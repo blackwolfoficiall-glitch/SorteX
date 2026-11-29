@@ -12,23 +12,20 @@ import {
   X,
 } from 'lucide-react';
 import PremiumScope from '@/components/premium/PremiumScope';
-import { useAuthorizedUser } from '@/components/auth/RoleGate';
-import { hasAdminPermission } from '@/lib/admin/authorization';
 
 type Tab = 'payouts' | 'ledger' | 'accounts' | 'adjustments' | 'subscriptions' | 'reconciliation';
 type Row = Record<string, unknown> & { id?: string };
 type PageResult = { data: Row[]; pagination: { page: number; pages: number; total: number } };
 type Overview = {
   platform?: { lifetimeNetRevenue: number | string | null };
-  organizers?: { lifetimeGrossRevenue: number | string | null; availableBalance: number | string | null };
-  pendingPayouts: number | null;
+  organizers?: { lifetimeGrossRevenue: number | string | null };
 };
 
 const tabs: Array<{ id: Tab; label: string }> = [
-  { id: 'payouts', label: 'Repasses' },
+  { id: 'payouts', label: 'Solicitações antigas' },
   { id: 'ledger', label: 'Livro financeiro' },
-  { id: 'accounts', label: 'Contas' },
-  { id: 'adjustments', label: 'Ajustes' },
+  { id: 'accounts', label: 'Contas históricas' },
+  { id: 'adjustments', label: 'Ajustes históricos' },
   { id: 'subscriptions', label: 'Assinaturas e planos' },
   { id: 'reconciliation', label: 'Conciliação' },
 ];
@@ -48,18 +45,12 @@ function amount(value: unknown, currency?: unknown) {
     ? n.toLocaleString('pt-BR', { ...digits, style: 'currency', currency })
     : n.toLocaleString('pt-BR', digits);
 }
-function count(value: unknown) {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString('pt-BR') : unavailable;
-}
 const date = (value: unknown) => value ? new Date(String(value)).toLocaleString('pt-BR') : '—';
 const text = (value: unknown) => value == null || value === '' ? '—' : String(value);
 
 export default function AdminFinanceDashboard() {
-  const user = useAuthorizedUser();
-  const canWrite = Boolean(user && hasAdminPermission(user, 'FINANCE_WRITE'));
-  const canReview = Boolean(user && hasAdminPermission(user, 'PAYOUTS_REVIEW'));
   const [overview, setOverview] = useState<Overview | null>(null);
-  const [tab, setTab] = useState<Tab>('payouts');
+  const [tab, setTab] = useState<Tab>('ledger');
   const [rows, setRows] = useState<Row[]>([]);
   const [reconciliation, setReconciliation] = useState<Row | null>(null);
   const [detail, setDetail] = useState<Row | null>(null);
@@ -73,7 +64,6 @@ export default function AdminFinanceDashboard() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadedTab, setLoadedTab] = useState<Tab | null>(null);
   const listRequest = useRef(0);
-  const [notice, setNotice] = useState('');
 
   const load = useCallback(async () => {
     const request = ++listRequest.current;
@@ -138,38 +128,6 @@ export default function AdminFinanceDashboard() {
     }
   }
 
-  async function mutate(path: string, promptLabel: string) {
-    const reason = window.prompt(promptLabel);
-    if (!reason?.trim()) return;
-    if (!window.confirm('Confirma esta ação administrativa? Ela ficará registrada na auditoria.')) return;
-    try {
-      await api(path, { method: 'POST', body: JSON.stringify({ reason }) });
-      setNotice('Ação concluída e registrada na auditoria.');
-      setDetail(null);
-      await load();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível concluir a ação.');
-    }
-  }
-
-  async function createAdjustment() {
-    const accountId = window.prompt('ID da conta financeira:');
-    const amount = window.prompt('Valor do ajuste:');
-    const direction = window.prompt('Direção (CREDIT ou DEBIT):')?.toUpperCase();
-    const reason = window.prompt('Motivo obrigatório:');
-    if (!accountId || !amount || !reason || !['CREDIT', 'DEBIT'].includes(direction ?? '')) return;
-    try {
-      await api('adjustments', {
-        method: 'POST',
-        body: JSON.stringify({ accountId, amount: Number(amount.replace(',', '.')), direction, reason }),
-      });
-      setNotice('Ajuste registrado no livro financeiro e na auditoria.');
-      await load();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Não foi possível registrar o ajuste.');
-    }
-  }
-
   async function exportCsv() {
     const resource = tab === 'payouts' || tab === 'ledger' || tab === 'adjustments' ? tab : null;
     if (!resource) return;
@@ -192,22 +150,19 @@ export default function AdminFinanceDashboard() {
           <div>
             <p className="sx-af-eyebrow">Administração SorteX</p>
             <h1 className="sx-premium-title">Controle financeiro</h1>
-            <p>Consulte repasses, contas, assinaturas e conciliação interna.</p>
+            <p>Consulte vendas, taxas, assinaturas e registros históricos, em modo de leitura.</p>
           </div>
         </header>
         {error && <Feedback tone="error" message={error} action={load} />}
-        {notice && <Feedback tone="success" message={notice} />}
         <section className="sx-af-summary" aria-labelledby="sx-af-summary">
           <h2 className="sx-premium-section" id="sx-af-summary">Resumo financeiro</h2>
-          <p className="sx-premium-muted">Os saldos são internos e não comprovam repasse ou saque. Os totais dos organizadores não são separados nem convertidos por moeda.</p>
+          <p className="sx-premium-muted">A SorteX hospeda a campanha. O participante paga ao organizador pelo gateway. Os totais dos organizadores não são separados nem convertidos por moeda.</p>
           {updating ? <p role="status" className="sx-premium-muted">Carregando indicadores financeiros…</p> : loadFailed ? (
             <p role="status" className="sx-premium-muted">Resumo financeiro indisponível.</p>
           ) : (
             <dl className="sx-af-kpis">
-              <Kpi icon={CircleDollarSign} label="Receita líquida acumulada da SorteX" value={amount(overview?.platform?.lifetimeNetRevenue, 'BRL')} hint="Conta interna da plataforma em BRL." />
+              <Kpi icon={CircleDollarSign} label="Receita líquida acumulada da SorteX" value={amount(overview?.platform?.lifetimeNetRevenue, 'BRL')} hint="Demonstrativo histórico da plataforma em BRL. Não comprova liquidação." />
               <Kpi icon={BadgeDollarSign} label="Volume bruto acumulado dos organizadores" value={amount(overview?.organizers?.lifetimeGrossRevenue)} hint="Total do sistema sem separação por moeda." />
-              <Kpi icon={Building2} label="Saldo interno disponível dos organizadores" value={amount(overview?.organizers?.availableBalance)} hint="Total do sistema sem separação por moeda." />
-              <Kpi icon={ShieldCheck} label="Solicitações de repasse pendentes" value={count(overview?.pendingPayouts)} hint="Solicitadas ou em análise. Não representa valor pago." />
             </dl>
           )}
         </section>
@@ -239,7 +194,6 @@ export default function AdminFinanceDashboard() {
                   </select>
                 </>
               )}
-              {canWrite && tab === 'adjustments' && <button type="button" onClick={createAdjustment} className="sx-premium-button" data-variant="primary">Novo ajuste</button>}
               {['payouts', 'ledger', 'adjustments'].includes(tab) && <button type="button" onClick={exportCsv} className="sx-premium-button"><Download size={17} aria-hidden="true" /> Exportar</button>}
             </div>
           </header>
@@ -247,7 +201,7 @@ export default function AdminFinanceDashboard() {
           {updating ? <Loading /> : loadFailed ? (
             <p className="sx-af-empty sx-premium-muted">Não foi possível consultar esta área.</p>
           ) : tab === 'reconciliation' ? <Reconciliation data={reconciliation} /> :
-            rows.length ? <FinanceTable tab={tab} rows={rows} canReview={canReview} canWrite={canWrite} openDetail={openDetail} mutate={mutate} /> :
+            rows.length ? <FinanceTable rows={rows} openDetail={openDetail} /> :
               <p className="sx-af-empty sx-premium-muted">Nenhum registro encontrado para os filtros informados.</p>}
           {!updating && !loadFailed && tab !== 'reconciliation' && pages > 1 && (
             <nav aria-label="Paginação" className="sx-af-pages">
@@ -263,9 +217,9 @@ export default function AdminFinanceDashboard() {
   </>;
 }
 
-function FinanceTable({ tab, rows, canReview, canWrite, openDetail, mutate }: {
-  tab: Tab; rows: Row[]; canReview: boolean; canWrite: boolean;
-  openDetail: (row: Row) => void; mutate: (path: string, label: string) => Promise<void>;
+function FinanceTable({ rows, openDetail }: {
+  rows: Row[];
+  openDetail: (row: Row) => void;
 }) {
   return <ul className="sx-af-table" role="list">{rows.map((row, index) => {
     const organizer = row.organizer as Row | undefined;
@@ -285,11 +239,6 @@ function FinanceTable({ tab, rows, canReview, canWrite, openDetail, mutate }: {
       </dl>
       <div className="sx-af-actions">
         <button type="button" onClick={() => openDetail(row)} className="sx-premium-button">Detalhes</button>
-        {tab === 'payouts' && canReview && status === 'REQUESTED' && <>
-          <button type="button" onClick={() => mutate(`payouts/${row.id}/approve`, 'Justificativa da aprovação:')} className="sx-premium-button">Aprovar</button>
-          <button type="button" onClick={() => mutate(`payouts/${row.id}/reject`, 'Motivo da rejeição:')} className="sx-premium-button">Rejeitar</button>
-        </>}
-        {tab === 'accounts' && canWrite && <button type="button" onClick={() => mutate(`accounts/${row.id}/${status === 'BLOCKED' ? 'unblock' : 'block'}`, `Motivo para ${status === 'BLOCKED' ? 'desbloquear' : 'bloquear'} a conta:`)} className="sx-premium-button">{status === 'BLOCKED' ? 'Desbloquear' : 'Bloquear'}</button>}
       </div>
     </li>;
   })}</ul>;

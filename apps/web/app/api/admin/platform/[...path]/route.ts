@@ -1,3 +1,4 @@
+import { legacyFinanceWriteResponse } from "@/lib/finance/legacy-action";
 import { authenticatedApiFetch } from "@/lib/auth/server";
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -103,6 +104,7 @@ async function proxy(
   { params }: { params: Promise<{ path: string[] }> },
 ) {
   const { path } = await params;
+  const stopped = legacyFinanceWriteResponse(request.method, `/admin/${path.join("/")}`); if (stopped) return stopped;
   const body = ["GET", "HEAD"].includes(request.method)
     ? undefined
     : await request.text();

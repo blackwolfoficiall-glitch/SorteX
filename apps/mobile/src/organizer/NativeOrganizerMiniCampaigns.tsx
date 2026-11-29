@@ -217,7 +217,7 @@ export function NativeOrganizerMiniCampaigns({ client, session }: Props) {
         setProblem("O plano atual não habilita a criação de mini campanhas.");
       else if (e instanceof ApiError && e.status === 400)
         setProblem(
-          "A API não aceitou os dados. Reveja os títulos, o valor e as datas.",
+          "Revise os títulos, o valor e as datas antes de tentar novamente.",
         );
       else {
         select(null);

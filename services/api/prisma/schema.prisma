@@ -1073,6 +1073,10 @@ model Campaign {
   shortDescription               String?
   description                    String?
   regulation                     String?
+  promotionModality              String?                   @db.VarChar(48)
+  authorizationNumber            String?                   @db.VarChar(80)
+  authorizationRequired          Boolean                   @default(false)
+  editRevision                   Int                       @default(0)
   status                         CampaignStatus            @default(DRAFT)
   category                       CampaignCategory          @default(OTHER)
   mainPrizeName                  String?
@@ -1122,6 +1126,7 @@ model Campaign {
   isFeatured                     Boolean                   @default(false)
   purchasesBlocked               Boolean                   @default(false)
   publicationBlocked             Boolean                   @default(false)
+  adPauseCycle                   String?
   adminReviewStatus              String?
   adminNotes                     String?
   favorites                      BuyerFavorite[]
@@ -2218,6 +2223,8 @@ model SortexAdCampaign {
   externalAdSetId    String?
   externalCreativeId String?
   externalAdId       String?
+  activationFence    String?
+  activationUntil    DateTime?
   spent              Decimal            @default(0) @db.Decimal(16, 2)
   reach              Int                @default(0)
   impressions        Int                @default(0)
@@ -2231,9 +2238,46 @@ model SortexAdCampaign {
   campaign           Campaign           @relation(fields: [campaignId], references: [id], onDelete: Restrict)
   promotion          CampaignPromotion? @relation(fields: [promotionId], references: [id], onDelete: SetNull)
   events             SortexAdEvent[]
+  moderationPauses   CampaignAdPause[]
 
   @@index([organizerId, status, updatedAt])
   @@index([campaignId, status])
+}
+
+enum CampaignAdPauseStatus {
+  PENDING
+  PAUSED
+  MANUAL
+  FAILED
+}
+
+enum CampaignAdPauseChannel {
+  META
+  GOOGLE
+  YOUTUBE
+  TIKTOK
+}
+
+model CampaignAdPause {
+  id           String                  @id @default(uuid())
+  adId         String
+  cycle        String
+  channel      CampaignAdPauseChannel
+  externalAdId String?
+  status       CampaignAdPauseStatus   @default(PENDING)
+  attempts     Int                     @default(0)
+  nextAttempt  DateTime                @default(now())
+  lease        String?
+  leaseUntil   DateTime?
+  failure      String?
+  confirmedAt  DateTime?
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+  ad           SortexAdCampaign         @relation(fields: [adId], references: [id], onDelete: Restrict)
+
+  @@unique([adId, cycle, channel])
+  @@index([status, nextAttempt, leaseUntil])
+  @@index([adId, createdAt])
 }
 
 model SortexAdEvent {
@@ -2431,6 +2475,8 @@ model Payment {
   campaign          Campaign        @relation(fields: [campaignId], references: [id], onDelete: Restrict)
   organizer         User            @relation("PaymentOrganizer", fields: [organizerId], references: [id], onDelete: Restrict)
   events            PaymentEvent[]
+  expirationReview PaymentExpirationReview?
+  campaignBlockReview BlockedPaymentReview?
   ledgerEntries     LedgerEntry[]
 
   @@unique([provider, providerPaymentId])
@@ -2439,6 +2485,49 @@ model Payment {
   @@index([organizerId, status])
   @@index([campaignId, status])
   @@index([createdAt])
+}
+
+// Queue metadata only; it carries no authority to release a reservation.
+model PaymentExpirationReview {
+  paymentId     String    @id
+  state         String    @default("PENDING")
+  reason        String
+  attempts      Int       @default(0)
+  nextCheckAt   DateTime
+  lastCheckedAt DateTime?
+  resolvedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  payment       Payment   @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([state, nextCheckAt])
+}
+
+// Persistent across invocations and API containers. A global lease serializes
+// ticks; the lease alone never authorizes a payment-state change.
+model PaymentReviewHeartbeat {
+  id               String    @id
+  leaseToken       String?
+  leaseUntil       DateTime?
+  lastStartedAt    DateTime?
+  lastCompletedAt  DateTime?
+  lastFailedAt     DateTime?
+}
+
+model BlockedPaymentReview {
+  paymentId  String    @id
+  phase      String
+  status     String    @default("PENDING")
+  blockedAt  DateTime?
+  auditAt    DateTime?
+  auditId    String?
+  revision   Int       @default(0)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @default(now()) @updatedAt
+  payment    Payment   @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([status, blockedAt])
+  @@index([phase, blockedAt])
 }
 
 model PaymentEvent {

@@ -89,6 +89,12 @@ export type RouletteConfigInput = {
   items: RouletteItemInput[];
 };
 
+export type CampaignPromotionModality = {
+  key: string;
+  label: string;
+  authorizationRequired: boolean;
+};
+
 export type CampaignDraft = {
   showParticipants?: boolean;
   titleDisplayMode?: "SIMPLE" | "HIGHLIGHT";
@@ -105,6 +111,8 @@ export type CampaignDraft = {
   shortDescription?: string;
   description?: string;
   regulation?: string;
+  promotionModality?: string | null;
+  authorizationNumber?: string | null;
   category?: CampaignCategory;
   mainPrizeName?: string;
   mainPrizeDescription?: string;
@@ -145,6 +153,8 @@ export type Campaign = Required<Pick<CampaignDraft, RequiredCampaignField>> &
     RequiredCampaignField | "promotions" | "instantPrizes"
   > & {
     id: string;
+    authorizationRequired?: boolean;
+    editRevision?: number;
     scheduledDrawAt?: string | null;
     drawTimeZone?: string | null;
     salesWindow?: CampaignSalesWindow;

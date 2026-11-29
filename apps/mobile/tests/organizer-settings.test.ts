@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { AuthState } from "../src/api/client";
-import { loadSettingsDocument, loadSettingsLegal, loadSettingsPlan, organizerSettingsSections,
+import { formatPlanFeature, loadSettingsDocument, loadSettingsLegal, loadSettingsPlan, organizerSettingsSections,
   organizerSettingsSession, parseLegalDocument, parseLegalSettings, parseSettingsPlan, type SettingsClient } from "../src/organizer/settings";
+
+import { QA_API } from "../src/api/config";
+import { organizerWebPanelUrl } from "../src/organizer/premium-navigation";
 
 const owner = "owner-a";
 const existingDate = "2026-11-26T19:00:00Z";
@@ -21,8 +24,10 @@ test("menu mantém o Perfil real separado e distingue funções que ainda não t
     ["Perfil", "Meu plano", "Central Jurídica", "Personalização", "Domínio próprio", "Redes sociais e comunidades"]);
   const view = readFileSync(new URL("../src/organizer/NativeOrganizerSettings.tsx", import.meta.url), "utf8");
   assert.match(view, /item.id === "profile" \? onProfile/);
-  assert.match(view, /item.id === "plan" \? \(\) => setSection\("plan"\)/);
-  assert.match(view, /item.id === "legal" \? \(\) => setSection\("legal"\) : null/);
+  assert.match(view, /item.id === "plan" \? onPlan/);
+  assert.match(view, /item.id === "legal" \? onLegal : null/);
+  assert.match(view, /OrganizerWebPanelButton title=\{item.title\}/);
+  assert.doesNotMatch(view, /Voltar a Configurações/);
   assert.doesNotMatch(view, /WebView|Linking.openURL|api\\\./);
 });
 test("Plano usa os dados reais da API e não confunde assinatura de outra conta ou produção", () => {
@@ -99,5 +104,25 @@ test("o atalho Configurações toca uma rota do organizador, sem substituir Perf
   assert.match(more, /navigation.navigate\(entry.route\)/);
   assert.match(app, /role === "ORGANIZER" && \(\s*<>[\s\S]{0,1800}<Stack.Screen name="OrganizerSettings" component=\{OrganizerSettingsScreen\}/);
   assert.match(app, /NativeOrganizerSettings key=\{[^\n]*session.organizerId[^\n]*session.revision/);
-  assert.match(app, /client=\{client\} session=\{session\} onProfile=\{\(\) => navigation.navigate\("OrganizerProfile"\)\}/);
+  assert.match(app, /client=\{client\} session=\{session\} section=\{section\}\s*onProfile=\{\(\) => navigation.navigate\("OrganizerProfile"\)\}/);
+});
+
+test("Plano localiza limites, personalização e benefício não disponível no app", () => {
+  assert.equal(formatPlanFeature({ name: "CRM Intelligence", value: true }), "Incluído · ainda não disponível no app");
+  assert.equal(formatPlanFeature({ name: "CRM Intelligence", value: false }), "Não incluído");
+  assert.equal(formatPlanFeature({ name: "Personalização", value: "ADVANCED" }), "Avançada");
+  assert.equal(formatPlanFeature({ name: "Títulos por campanha", value: 1_000_000 }), "1.000.000");
+  assert.equal(formatPlanFeature({ name: "Títulos por campanha", value: "1000000" }), "1.000.000");
+});
+test("atalhos web usam somente rotas QA fixas sem sessão nem origem livre", () => {
+  const origin = "https://sortex-qa-privada.workspace-de-1136.chatgpt.site";
+  for (const [label, path] of [["CRM Intelligence", "/dashboard/crm"], ["Integrações", "/dashboard/integracoes"],
+    ["Personalização", "/dashboard/personalizacao"], ["Domínio próprio", "/dashboard/personalizacao/dominio"],
+    ["Redes sociais e comunidades", "/dashboard/personalizacao/redes-sociais"]]) {
+    assert.equal(organizerWebPanelUrl(QA_API, label!), origin + path);
+    assert.equal(organizerWebPanelUrl("https://other.example", label!), null);
+  }
+  for (const label of ["https://bad.example", "../foo", "__proto__", "constructor"]) {
+    assert.equal(organizerWebPanelUrl(QA_API, label), null);
+  }
 });

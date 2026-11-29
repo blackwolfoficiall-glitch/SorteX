@@ -20,6 +20,7 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import type { UploadedOrganizerFile } from '../organizers/types/uploaded-file.type';
 import { CampaignsService } from './campaigns.service';
+import { campaignModalityCatalog } from './campaign-modality';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
 import { ListMyCampaignsDto } from './dto/list-my-campaigns.dto';
 import { UpdateCampaignDto } from './dto/update-campaign.dto';
@@ -50,6 +51,11 @@ export class CampaignsController {
     @Query() query: ListMyCampaignsDto,
   ) {
     return this.campaignsService.listMine(user, query.status);
+  }
+
+  @Get('modalities')
+  modalities() {
+    return { modalities: campaignModalityCatalog() };
   }
 
   @Get(':id')

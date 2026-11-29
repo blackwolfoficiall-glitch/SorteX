@@ -173,7 +173,7 @@ function CampaignList({
             <PremiumPanel key={item.id} title={item.title}>
               <StatusBadge status={item.status} />
               {item.publicationBlocked === true && (
-                <PremiumMessage message="Publicação bloqueada." />
+                <PremiumMessage message="Bloqueada. Esta campanha não está visível ao público." />
               )}
               <PremiumMessage
                 message={
@@ -265,7 +265,7 @@ function CampaignDetails({
     <>
       <PremiumPanel title={campaign.title}>
         <StatusBadge status={campaign.status} />
-        {campaign.publicationBlocked === true && <PremiumMessage message="Publicação bloqueada." />}
+        {campaign.publicationBlocked === true && <PremiumMessage message="Bloqueada. Esta campanha não está visível ao público." />}
         <PremiumMessage
           message={campaign.description || campaign.shortDescription || "Sem descrição adicional."}
         />

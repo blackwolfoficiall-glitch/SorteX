@@ -8,6 +8,7 @@ import Button from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 import { getPayment } from "@/lib/payments/client";
 import type { Payment } from "@/lib/payments/types";
+import { hasConfirmedTitles } from "@/lib/payments/checkout-state";
 import PostPaymentRewards from "@/components/draws/PostPaymentRewards";
 
 export default function PaymentSuccessPage() {
@@ -90,12 +91,14 @@ export default function PaymentSuccessPage() {
     );
   if (error)
     return <main className="p-10 text-center text-red-700">{error}</main>;
-  if (!payment || payment.status !== "APPROVED")
+  if (!payment || !hasConfirmedTitles(payment))
     return (
       <main className="mx-auto max-w-xl p-8 text-center">
         <h1 className="text-2xl font-black">Confirmação em andamento</h1>
         <p className="mt-3 text-zinc-500">
-          Aguarde a confirmação definitiva do webhook do Mercado Pago.
+          {payment?.status === "APPROVED"
+            ? "Pagamento registrado pelo provedor. A confirmação dos títulos ainda não está disponível; consulte o organizador."
+            : "Aguarde a confirmação definitiva do provedor."}
         </p>
         <Link href={`/comprador/checkout/${payment?.purchaseId}`}>
           <Button className="mt-5">Voltar ao pagamento</Button>

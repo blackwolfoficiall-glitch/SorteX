@@ -1,5 +1,12 @@
+import { CampaignAdPausesService } from '../campaign-ad-pauses/campaign-ad-pauses.service';
+import { META_REQUEST_TIMEOUT_MS } from '../campaign-ad-pauses/ad-pause-policy';
+import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -15,13 +22,26 @@ import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 
 @Injectable()
 export class MetaAdsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly adPauses: CampaignAdPausesService,
+  ) {}
+  private publicRecord<
+    T extends {
+      activationFence?: string | null;
+      activationUntil?: Date | null;
+    },
+  >(row: T) {
+    const { activationFence: _fence, activationUntil: _until, ...safe } = row;
+    return safe;
+  }
   async publish(user: AuthenticatedUser, id: string) {
     const ad = await this.prisma.sortexAdCampaign.findFirst({
       where: { id, organizerId: user.id },
       include: { campaign: true },
     });
     if (!ad) throw new NotFoundException('Divulgação não encontrada.');
+    assertCampaignOperable(ad.campaign);
     const integration = await this.prisma.organizerIntegration.findUnique({
       where: {
         organizerId_type: {
@@ -36,13 +56,16 @@ export class MetaAdsService {
       integration.sandbox ||
       integration.status !== OrganizerIntegrationStatus.CONNECTED
     ) {
-      const updated = await this.prisma.sortexAdCampaign.update({
-        where: { id },
-        data: { status: SortexAdStatus.SANDBOX_ACTIVE },
+      const updated = await this.prisma.$transaction(async (tx) => {
+        assertCampaignOperable(await lockCampaignOperation(tx, ad.campaignId));
+        return tx.sortexAdCampaign.update({
+          where: { id },
+          data: { status: SortexAdStatus.SANDBOX_ACTIVE },
+        });
       });
       await this.audit(user, id, 'SORTEX_AD_SANDBOX_PUBLISHED');
       return {
-        ...updated,
+        ...this.publicRecord(updated),
         sandbox: true,
         message:
           'Divulgação ativada em sandbox. Nenhum anúncio foi publicado e nenhuma cobrança foi realizada.',
@@ -67,96 +90,119 @@ export class MetaAdsService {
       destination = creative.link?.startsWith('http')
         ? creative.link
         : `${process.env.PUBLIC_WEB_URL || process.env.WEB_APP_URL || 'http://localhost:3000'}${creative.link || `/campanha/${ad.campaign.slug}`}`;
-    const campaign = await this.post(
-      version,
-      `${adAccountId}/campaigns`,
-      token,
-      {
+    return this.adPauses.withActivationFence(ad, async (check, fence) => {
+      const post = async (
+        graphVersion: string,
+        path: string,
+        token: string,
+        data: Record<string, unknown>,
+      ) => {
+        await check();
+        return this.post(graphVersion, path, token, data);
+      };
+      const campaign = await post(version, `${adAccountId}/campaigns`, token, {
         name: ad.name,
         objective: this.objective(ad.objective),
         status: 'PAUSED',
         special_ad_categories: '[]',
-      },
-    );
-    const targeting = {
-      geo_locations: { countries: ['BR'] },
-      age_min: Number(audience.minAge || 18),
-      age_max: Number(audience.maxAge || 65),
-      ...(audience.gender === 'MALE'
-        ? { genders: [1] }
-        : audience.gender === 'FEMALE'
-          ? { genders: [2] }
+      });
+      const targeting = {
+        geo_locations: { countries: ['BR'] },
+        age_min: Number(audience.minAge || 18),
+        age_max: Number(audience.maxAge || 65),
+        ...(audience.gender === 'MALE'
+          ? { genders: [1] }
+          : audience.gender === 'FEMALE'
+            ? { genders: [2] }
+            : {}),
+        ...(Array.isArray(audience.metaInterests) &&
+        audience.metaInterests.length
+          ? { interests: audience.metaInterests }
           : {}),
-      ...(Array.isArray(audience.metaInterests) && audience.metaInterests.length
-        ? { interests: audience.metaInterests }
-        : {}),
-      ...(location.metaGeoLocations
-        ? { geo_locations: location.metaGeoLocations }
-        : {}),
-    };
-    const adSet = await this.post(version, `${adAccountId}/adsets`, token, {
-      name: `${ad.name} — Público`,
-      campaign_id: campaign.id,
-      daily_budget:
-        ad.budgetType === 'DAILY'
-          ? String(Math.round(Number(ad.budget) * 100))
-          : undefined,
-      lifetime_budget:
-        ad.budgetType === 'TOTAL'
-          ? String(Math.round(Number(ad.budget) * 100))
-          : undefined,
-      billing_event: 'IMPRESSIONS',
-      optimization_goal: 'LINK_CLICKS',
-      bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
-      start_time: ad.startsAt?.toISOString(),
-      end_time: ad.endsAt?.toISOString(),
-      targeting: JSON.stringify(targeting),
-      status: 'PAUSED',
+        ...(location.metaGeoLocations
+          ? { geo_locations: location.metaGeoLocations }
+          : {}),
+      };
+      const adSet = await post(version, `${adAccountId}/adsets`, token, {
+        name: `${ad.name} — Público`,
+        campaign_id: campaign.id,
+        daily_budget:
+          ad.budgetType === 'DAILY'
+            ? String(Math.round(Number(ad.budget) * 100))
+            : undefined,
+        lifetime_budget:
+          ad.budgetType === 'TOTAL'
+            ? String(Math.round(Number(ad.budget) * 100))
+            : undefined,
+        billing_event: 'IMPRESSIONS',
+        optimization_goal: 'LINK_CLICKS',
+        bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
+        start_time: ad.startsAt?.toISOString(),
+        end_time: ad.endsAt?.toISOString(),
+        targeting: JSON.stringify(targeting),
+        status: 'PAUSED',
+      });
+      const objectStorySpec = {
+        page_id: pageId,
+        link_data: {
+          link: destination,
+          message: creative.text || ad.name,
+          name: creative.title || ad.campaign.title,
+          call_to_action: { type: 'LEARN_MORE', value: { link: destination } },
+          ...(creative.imageUrl ? { picture: creative.imageUrl } : {}),
+        },
+      };
+      const metaCreative = await post(
+        version,
+        `${adAccountId}/adcreatives`,
+        token,
+        {
+          name: `${ad.name} — Criativo`,
+          object_story_spec: JSON.stringify(objectStorySpec),
+        },
+      );
+      const externalAd = await post(version, `${adAccountId}/ads`, token, {
+        name: ad.name,
+        adset_id: adSet.id,
+        creative: JSON.stringify({ creative_id: metaCreative.id }),
+        status: 'PAUSED',
+      });
+      // Bind the exact ad before it can ever become active. If moderation wins
+      // this race first, the external objects created so far are all still paused.
+      await this.prisma.$transaction(async (tx) => {
+        assertCampaignOperable(await lockCampaignOperation(tx, ad.campaignId));
+        const bound = await tx.sortexAdCampaign.updateMany({
+          where: { id, campaignId: ad.campaignId, activationFence: fence },
+          data: {
+            externalCampaignId: campaign.id,
+            externalAdSetId: adSet.id,
+            externalCreativeId: metaCreative.id,
+            externalAdId: externalAd.id,
+          },
+        });
+        if (!bound.count)
+          throw new ConflictException('Divulgação mudou durante a publicação.');
+      });
+      await post(version, externalAd.id, token, { status: 'ACTIVE' });
+      await post(version, campaign.id, token, { status: 'ACTIVE' });
+      await post(version, adSet.id, token, { status: 'ACTIVE' });
+      const updated = await this.prisma.$transaction(async (tx) => {
+        assertCampaignOperable(await lockCampaignOperation(tx, ad.campaignId));
+        return tx.sortexAdCampaign.update({
+          where: { id, campaignId: ad.campaignId, activationFence: fence },
+          data: {
+            status: SortexAdStatus.LIVE_ACTIVE,
+            lastSyncedAt: new Date(),
+          },
+        });
+      });
+      await this.audit(user, id, 'SORTEX_AD_META_PUBLISHED');
+      return {
+        ...this.publicRecord(updated),
+        sandbox: false,
+        message: 'Campanha publicada pela API oficial da Meta.',
+      };
     });
-    const objectStorySpec = {
-      page_id: pageId,
-      link_data: {
-        link: destination,
-        message: creative.text || ad.name,
-        name: creative.title || ad.campaign.title,
-        call_to_action: { type: 'LEARN_MORE', value: { link: destination } },
-        ...(creative.imageUrl ? { picture: creative.imageUrl } : {}),
-      },
-    };
-    const metaCreative = await this.post(
-      version,
-      `${adAccountId}/adcreatives`,
-      token,
-      {
-        name: `${ad.name} — Criativo`,
-        object_story_spec: JSON.stringify(objectStorySpec),
-      },
-    );
-    const externalAd = await this.post(version, `${adAccountId}/ads`, token, {
-      name: ad.name,
-      adset_id: adSet.id,
-      creative: JSON.stringify({ creative_id: metaCreative.id }),
-      status: 'ACTIVE',
-    });
-    await this.post(version, campaign.id, token, { status: 'ACTIVE' });
-    await this.post(version, adSet.id, token, { status: 'ACTIVE' });
-    const updated = await this.prisma.sortexAdCampaign.update({
-      where: { id },
-      data: {
-        status: SortexAdStatus.LIVE_ACTIVE,
-        externalCampaignId: campaign.id,
-        externalAdSetId: adSet.id,
-        externalCreativeId: metaCreative.id,
-        externalAdId: externalAd.id,
-        lastSyncedAt: new Date(),
-      },
-    });
-    await this.audit(user, id, 'SORTEX_AD_META_PUBLISHED');
-    return {
-      ...updated,
-      sandbox: false,
-      message: 'Campanha publicada pela API oficial da Meta.',
-    };
   }
   async status(user: AuthenticatedUser) {
     const integration = await this.prisma.organizerIntegration.findUnique({
@@ -269,8 +315,10 @@ export class MetaAdsService {
   ) {
     const ad = await this.prisma.sortexAdCampaign.findFirst({
       where: { id, organizerId: user.id },
+      include: { campaign: { select: { publicationBlocked: true } } },
     });
     if (!ad) throw new NotFoundException('Divulgação não encontrada.');
+    if (action === 'activate') assertCampaignOperable(ad.campaign);
     if (!ad.externalAdId) return null;
     const integration = await this.prisma.organizerIntegration.findUnique({
         where: {
@@ -284,27 +332,39 @@ export class MetaAdsService {
     if (!token) throw new BadRequestException('Reconecte a conta Meta.');
     const version = process.env.META_GRAPH_VERSION || 'v23.0',
       remoteStatus = action === 'activate' ? 'ACTIVE' : 'PAUSED';
-    await this.post(version, ad.externalAdId, token, { status: remoteStatus });
-    if (ad.externalAdSetId)
-      await this.post(version, ad.externalAdSetId, token, {
-        status: remoteStatus,
+    const update = async (check?: () => Promise<void>, fence?: string) => {
+      const post = async (externalId: string) => {
+        await check?.();
+        return this.post(version, externalId, token, { status: remoteStatus });
+      };
+      await post(ad.externalAdId!);
+      if (ad.externalAdSetId) await post(ad.externalAdSetId);
+      if (ad.externalCampaignId) await post(ad.externalCampaignId);
+      const status =
+        action === 'activate'
+          ? SortexAdStatus.LIVE_ACTIVE
+          : action === 'pause'
+            ? SortexAdStatus.PAUSED
+            : SortexAdStatus.ENDED;
+      const updated = await this.prisma.$transaction(async (tx) => {
+        if (fence)
+          assertCampaignOperable(
+            await lockCampaignOperation(tx, ad.campaignId),
+          );
+        return tx.sortexAdCampaign.update({
+          where: {
+            id,
+            ...(fence && { campaignId: ad.campaignId, activationFence: fence }),
+          },
+          data: { status, lastSyncedAt: new Date() },
+        });
       });
-    if (ad.externalCampaignId)
-      await this.post(version, ad.externalCampaignId, token, {
-        status: remoteStatus,
-      });
-    const status =
-      action === 'activate'
-        ? SortexAdStatus.LIVE_ACTIVE
-        : action === 'pause'
-          ? SortexAdStatus.PAUSED
-          : SortexAdStatus.ENDED;
-    const updated = await this.prisma.sortexAdCampaign.update({
-      where: { id },
-      data: { status, lastSyncedAt: new Date() },
-    });
-    await this.audit(user, id, `SORTEX_AD_META_${action.toUpperCase()}`);
-    return updated;
+      await this.audit(user, id, `SORTEX_AD_META_${action.toUpperCase()}`);
+      return this.publicRecord(updated);
+    };
+    return action === 'activate'
+      ? this.adPauses.withActivationFence(ad, update)
+      : update();
   }
   private objective(value: string) {
     return value === 'SALES'
@@ -330,6 +390,7 @@ export class MetaAdsService {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: params,
+      signal: AbortSignal.timeout(META_REQUEST_TIMEOUT_MS),
     });
     const body = await r.json();
     if (!r.ok)

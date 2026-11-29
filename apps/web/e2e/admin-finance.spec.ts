@@ -51,12 +51,14 @@ async function prepare(page: import('@playwright/test').Page) {
 }
 
 test.describe('financeiro administrativo', () => {
-  test('lista repasses, abre detalhes e expõe ações autorizadas', async ({ page }) => {
+  test('lista solicitações antigas, abre detalhes e não oferece ações de custódia', async ({ page }) => {
     await prepare(page);
     await page.goto('/admin/financeiro');
     await expect(page.getByRole('heading', { name: 'Controle financeiro' })).toBeVisible();
+    await page.getByRole('tab', { name: 'Solicitações antigas' }).click();
     await expect(page.getByText('Organizador Teste')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Aprovar' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Aprovar' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Rejeitar' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Detalhes' }).click();
     await expect(page.getByRole('dialog', { name: 'Detalhes financeiros' })).toBeVisible();
   });
@@ -65,10 +67,10 @@ test.describe('financeiro administrativo', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await prepare(page);
     await page.goto('/admin/financeiro');
-    for (const name of ['Livro financeiro', 'Contas', 'Ajustes', 'Assinaturas e planos', 'Conciliação']) {
+    for (const name of ['Solicitações antigas', 'Contas históricas', 'Ajustes históricos', 'Assinaturas e planos', 'Conciliação']) {
       await page.getByRole('tab', { name }).click();
       await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
     }
-    await expect(page.getByText('Conciliado')).toBeVisible();
+    await expect(page.getByText('Totais internos iguais')).toBeVisible();
   });
 });

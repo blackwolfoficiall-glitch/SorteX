@@ -4,10 +4,11 @@ export const organizerChartBounds = { width: 300, height: 68, floor: 59 } as con
 export function organizerRevenueGeometry(values: readonly number[]) {
   if (!values.length || values.some((value) => !Number.isFinite(value) || value < 0)) return null;
   const maximum = Math.max(...values);
+  if (maximum === 0) return null;
   const { width, floor } = organizerChartBounds;
   const vertices = values.map((value, index) => [
     values.length === 1 ? width / 2 : 2 + ((width - 4) * index) / (values.length - 1),
-    floor - (maximum > 0 ? (value / maximum) * 53 : 0),
+    floor - (value / maximum) * 53,
   ] as const);
   const points = vertices.map(([x, y]) => `${x},${y}`).join(" ");
   if (vertices.length === 1) return { maximum, vertex: vertices[0]!, points: null, area: null };

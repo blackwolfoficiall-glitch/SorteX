@@ -150,6 +150,7 @@ describe('PurchasesService', () => {
         deleteMany: jest.fn(),
         count: jest.fn(),
       },
+      $queryRaw: jest.fn().mockResolvedValue([{ publicationBlocked: false }]),
       $transaction: jest.fn(async (callback: any) =>
         Array.isArray(callback) ? Promise.all(callback) : callback(prisma),
       ),

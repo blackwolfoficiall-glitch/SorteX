@@ -282,7 +282,7 @@ export function NativeOrganizerOrders({
       {list.kind === "missing" && (
         <ReadError
           title="Pedidos indisponíveis"
-          message="A API não disponibilizou esta consulta. Nenhum total foi calculado."
+          message="Esta consulta não está disponível. Nenhum total foi calculado."
           onRetry={reload}
         />
       )}
@@ -405,7 +405,7 @@ function Summary({ data }: { data: OrganizerOrdersPage }) {
           </Label>
         </>
       ) : (
-        <PremiumMessage message="Resumo não disponibilizado pela API. Isso não significa zero." />
+        <PremiumMessage message="Não foi possível consultar o resumo. Isso não significa que não houve pedidos." />
       )}
     </PremiumPanel>
   );
@@ -465,15 +465,14 @@ function OrderDetails({ item }: { item: OrganizerOrderDetail }) {
       </PremiumPanel>
       <PremiumPanel title="Títulos">
         {item.registeredTickets === null ? (
-          <PremiumMessage message="A API não informou a quantidade de títulos registrados." />
+          <PremiumMessage message="A quantidade de títulos registrados não está disponível." />
         ) : (
           <Label>
             {qtyLabel(item.registeredTickets)} registrados no pedido.
           </Label>
         )}
         <Label muted>
-          A numeração individual não é fornecida a esta tela pela API do
-          organizador.
+          Esta tela não exibe os números de cada título.
         </Label>
       </PremiumPanel>
       <PremiumPanel title="Histórico do pedido">

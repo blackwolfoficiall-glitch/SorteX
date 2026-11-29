@@ -33,16 +33,12 @@ test('finance overview presents actual internal totals without asserting settlem
   if (summary.platform?.lifetimeNetRevenue != null) {
     await expect(kpi('Receita líquida acumulada da SorteX')).toContainText(Number(summary.platform.lifetimeNetRevenue).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
   } else await expect(kpi('Receita líquida acumulada da SorteX')).toContainText('Não informado');
-  if (summary.organizers?.availableBalance != null) {
-    const balance = kpi('Saldo interno disponível dos organizadores');
-    await expect(balance).toContainText(format(summary.organizers.availableBalance));
-    await expect(balance).not.toContainText('R$');
-  }
-  await expect(kpi('Solicitações de repasse pendentes')).toContainText(String(summary.pendingPayouts));
-  await expect(view.getByText(/não comprovam repasse ou saque/)).toBeVisible();
+  await expect(kpi('Saldo interno disponível dos organizadores')).toHaveCount(0);
+  await expect(kpi('Solicitações de repasse pendentes')).toHaveCount(0);
+  await expect(view.getByText(/paga ao organizador pelo gateway/)).toBeVisible();
   await expect(view.getByText(/nem convertidos por moeda/)).toBeVisible();
-  const safeTabs = ['Livro financeiro', 'Contas', 'Ajustes', 'Assinaturas e planos', 'Conciliação'] as const;
-  const tabPaths = ['ledger', 'accounts', 'adjustments', 'subscriptions', 'reconciliation'] as const;
+  const safeTabs = ['Solicitações antigas', 'Contas históricas', 'Ajustes históricos', 'Assinaturas e planos', 'Conciliação'] as const;
+  const tabPaths = ['payouts', 'accounts', 'adjustments', 'subscriptions', 'reconciliation'] as const;
   for (const [index, label] of safeTabs.entries()) {
     const next = view.getByRole('tab', { name: label, exact: true });
     const response = page.waitForResponse((r) => new URL(r.url()).pathname === endpoint + tabPaths[index]);
@@ -60,7 +56,7 @@ test('finance overview presents actual internal totals without asserting settlem
   }
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await expect(view).toHaveCSS('color-scheme', 'dark');
-  await view.getByRole('tab', { name: 'Ajustes', exact: true }).focus();
+  await view.getByRole('tab', { name: 'Ajustes históricos', exact: true }).focus();
   await page.keyboard.press('Tab');
   const next = view.getByRole('tab', { name: 'Assinaturas e planos', exact: true });
   await expect(next).toBeFocused();

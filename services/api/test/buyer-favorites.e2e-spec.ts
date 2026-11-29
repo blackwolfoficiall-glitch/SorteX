@@ -23,7 +23,7 @@ isolated('Buyer private favorites with isolated PostgreSQL', () => {
   let base: string;
   const saved = new Map<string, string | undefined>();
   const password = randomBytes(18).toString('hex');
-  const version = randomUUID();
+  const version = randomBytes(20).toString('hex');
   const favoritePath = '/buyer/favorites/private';
 
   beforeAll(async () => {

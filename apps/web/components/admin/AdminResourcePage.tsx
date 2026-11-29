@@ -186,7 +186,7 @@ function OperationalResource({ mode, premiumList }: { mode: OperationalMode; pre
           <section className="sx-au-results" aria-labelledby="sx-au-results">
             <header>
               <h2 id="sx-au-results" className="sx-premium-section">Resultados</h2>
-              {payments && <p className="sx-premium-muted">O status é o da transação. Um pagamento aprovado não comprova liquidação, repasse nem saque.</p>}
+              {payments && <p className="sx-premium-muted">A aprovação indica o status informado pelo gateway. Consulte a liquidação diretamente com ele.</p>}
               <p role="status" className="sx-premium-muted">{statusText}</p>
             </header>
             {error && (

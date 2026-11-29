@@ -90,16 +90,27 @@ describe('anonymous instant-prize disclosure policy', () => {
         NotFoundException,
       );
       await expect(service.publicResults(slug)).rejects.toMatchObject({
-        message: 'Campanha não encontrada.',
+        message: 'Campanha indisponível',
         status: 404,
       });
       expect(campaign.findFirst).toHaveBeenCalledWith({
-        where: { slug, status: { in: visibility } },
+        where: { slug, status: { in: visibility }, publicationBlocked: false },
         select: { id: true },
       });
       expect(instantPrizeResult.findMany).not.toHaveBeenCalled();
     },
   );
+
+  it('requires the same unblocked predicate on the campaign and its prize rows', async () => {
+    const { service, campaign, instantPrizeResult } = fixture(
+      CampaignStatus.PUBLISHED, CampaignStatus.PUBLISHED,
+    );
+    await service.publicResults(slug);
+    expect(campaign.findFirst.mock.calls[0]?.[0].where)
+      .toHaveProperty('publicationBlocked', false);
+    expect(instantPrizeResult.findMany.mock.calls[0]?.[0].where.campaign)
+      .toHaveProperty('publicationBlocked', false);
+  });
 
   it.each(visibility)(
     'preserves masked prize results for public history %s',
@@ -125,7 +136,7 @@ describe('anonymous instant-prize disclosure policy', () => {
       expect(instantPrizeResult.findMany).toHaveBeenCalledWith({
         where: {
           campaignId,
-          campaign: { slug, status: { in: visibility } },
+          campaign: { slug, status: { in: visibility }, publicationBlocked: false },
           instantPrize: { status: { in: ['FOUND', 'DELIVERED'] } },
         },
         // No buyer relationship, ID, contact, location or unannounced prize data.

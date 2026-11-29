@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   Patch,
   Post,
@@ -89,6 +90,7 @@ export class PublicMiniCampaignsController {
   constructor(private readonly service: OrganizerPlatformService) {}
   @Public()
   @Get(':slug')
+  @Header('Cache-Control', 'no-store')
   get(@Param('slug') slug: string) {
     return this.service.publicMiniCampaign(slug);
   }

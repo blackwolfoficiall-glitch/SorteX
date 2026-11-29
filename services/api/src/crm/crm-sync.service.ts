@@ -1,3 +1,4 @@
+import { metadataObject } from '../common/campaign-operational-lock';
 import {
   BadRequestException,
   Injectable,
@@ -349,6 +350,14 @@ export class CrmSyncService {
     contactId: string,
     event: Record<string, unknown>,
   ) {
+    const campaignId = event.campaignId;
+    if (typeof campaignId === 'string') {
+      const campaign = await tx.campaign.findUnique({
+        where: { id: campaignId },
+        select: { publicationBlocked: true },
+      });
+      if (campaign?.publicationBlocked) return;
+    }
     const rows = await tx.automation.findMany({
       where: {
         organizerId,
@@ -361,6 +370,27 @@ export class CrmSyncService {
       },
     });
     for (const automation of rows) {
+      const configured = [
+        automation.triggerConfig,
+        automation.audienceConfig,
+        automation.actionConfig,
+      ]
+        .map((config) => metadataObject(config).campaignId)
+        .filter(
+          (id): id is string => typeof id === 'string' && id !== campaignId,
+        );
+      if (
+        configured.length &&
+        (await tx.campaign.findFirst({
+          where: {
+            id: { in: configured },
+            organizerId,
+            publicationBlocked: true,
+          },
+          select: { id: true },
+        }))
+      )
+        continue;
       await this.executeAutomation(tx, automation, contactId, event);
     }
   }
@@ -436,7 +466,12 @@ export class CrmSyncService {
           content: String(config.content || ''),
           status: OutboundMessageStatus.QUEUED,
           scheduledAt: new Date(Date.now() + automation.delayMinutes * 60000),
-          metadata: { mode: 'NO_PROVIDER' },
+          metadata: {
+            mode: 'NO_PROVIDER',
+            ...(typeof event.campaignId === 'string' && {
+              campaignId: event.campaignId,
+            }),
+          },
         },
       });
     }

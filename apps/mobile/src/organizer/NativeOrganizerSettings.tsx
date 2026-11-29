@@ -2,9 +2,14 @@ import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Text } from "react-native";
 import { PremiumButton, PremiumField, PremiumMessage, PremiumPage, PremiumPanel,
   premiumTypography, usePremiumTheme } from "../theme/premium";
-import { loadSettingsDocument, loadSettingsLegal, loadSettingsPlan, organizerSettingsSections,
+import { loadSettingsDocument, loadSettingsLegal, loadSettingsPlan, organizerSettingsSections, formatPlanFeature,
   type LegalDocumentEntry, type SettingsClient, type SettingsSession } from "./settings";
 
+import { OrganizerWebPanelButton } from "./NativeOrganizerNavigation";
+import { organizerWebPanelUrl } from "./premium-navigation";
+import { API_URL } from "../auth/runtime";
+
+const number = new Intl.NumberFormat("pt-BR");
 const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeZone: "America/Bahia" });
 const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const subscriptionStatus: Record<string, string> = {
@@ -20,7 +25,7 @@ const requestStatus: Record<string, string> = {
 const translated = (dictionary: Record<string, string>, key: string) =>
   Object.hasOwn(dictionary, key) ? dictionary[key]! : "Não identificado";
 type SessionProps = { client: SettingsClient; session: SettingsSession };
-type View = "menu" | "plan" | "legal";
+type SettingsView = "menu" | "plan" | "legal";
 function useSettingsRead<T>(client: SettingsClient, { organizerId, revision }: SettingsSession,
   load: (client: SettingsClient, session: SettingsSession) => Promise<T | null>) {
   const [attempt, setAttempt] = useState(0);
@@ -42,19 +47,18 @@ function ReadState({ title, failed, retry }: { title: string; failed: boolean; r
   </PremiumPanel> : <ActivityIndicator accessibilityLabel={"Carregando " + title} color={theme.accent} />;
 }
 
-export function NativeOrganizerSettings({ client, session, onProfile }: SessionProps & { onProfile: () => void }) {
-  const [section, setSection] = useState<View>("menu");
-  const page = section === "plan" ? "Meu plano" : section === "legal" ? "Central Jurídica" : "Configurações";
-  return <PremiumPage title={page} top={false} bottom>
-    {section !== "menu" && <PremiumButton title="Voltar a Configurações" onPress={() => setSection("menu")} />}
+export function NativeOrganizerSettings({ client, session, section, onProfile, onPlan, onLegal }: SessionProps & {
+  section: SettingsView; onProfile: () => void; onPlan: () => void; onLegal: () => void;
+}) {
+  return <PremiumPage top={false} bottom>
     {section === "plan" && <PlanContent client={client} session={session} />}
     {section === "legal" && <LegalContent client={client} session={session} />}
     {section === "menu" && organizerSettingsSections.map((item) => {
-      const open = item.id === "profile" ? onProfile : item.id === "plan" ? () => setSection("plan")
-        : item.id === "legal" ? () => setSection("legal") : null;
+      const open = item.id === "profile" ? onProfile : item.id === "plan" ? onPlan : item.id === "legal" ? onLegal : null;
+      if (!open && !organizerWebPanelUrl(API_URL, item.title)) return null;
       return <PremiumPanel key={item.id} title={item.title}>
         <PremiumMessage message={item.description} />
-        {open ? <PremiumButton title={"Abrir " + item.title} onPress={open} /> : null}
+        {open ? <PremiumButton title={"Abrir " + item.title} onPress={open} /> : <OrganizerWebPanelButton title={item.title} />}
       </PremiumPanel>;
     })}
   </PremiumPage>;
@@ -63,18 +67,18 @@ function PlanContent({ client, session }: SessionProps) {
   const { value, retry } = useSettingsRead(client, session, loadSettingsPlan);
   if (!value) return <ReadState title="o plano" failed={value === null} retry={retry} />;
   return <>
-    <PremiumMessage message="Consulta de homologação. Nesta tela não é possível contratar, cancelar ou efetuar cobranças." />
+    <PremiumMessage message="Confira seu plano de teste e os benefícios. Nenhuma cobrança é feita aqui." />
     {value.plan ? <PremiumPanel title={value.plan.name}>
       {value.plan.description && <PremiumMessage message={value.plan.description} />}
-      <PremiumMessage message={"Preço mensal de referência: " + brl.format(value.plan.monthlyPrice)} />
+      <PremiumMessage message={"Mensalidade de catálogo (sem cobrança neste app): " + brl.format(value.plan.monthlyPrice)} />
       {value.plan.features.map((item) => <PremiumMessage key={item.id}
-        message={item.name + ": " + (typeof item.value === "boolean" ? item.value ? "Incluído" : "Não incluído" : item.value)} />)}
-    </PremiumPanel> : <PremiumMessage message="Nenhum plano informado pela API." />}
+        message={item.name + ": " + formatPlanFeature(item)} />)}
+    </PremiumPanel> : <PremiumMessage message="Nenhum plano registrado." />}
     <PremiumPanel title="Consumo e assinatura">
-      <PremiumMessage message={"Campanhas registradas: " + value.campaigns} />
+      <PremiumMessage message={"Campanhas registradas: " + number.format(value.campaigns)} />
       {value.subscription ? <>
         <PremiumMessage message={"Situação da assinatura: " + translated(subscriptionStatus, value.subscription.status)} />
-        <PremiumMessage message={value.subscription.autoRenew ? "Renovação automática registrada." : "Sem renovação automática registrada."} />
+        <PremiumMessage message={value.subscription.autoRenew ? "Renovação automática registrada no plano de teste. Isso não confirma uma cobrança." : "Sem renovação automática registrada."} />
         {value.subscription.nextRenewalAt && <PremiumMessage
           message={"Próxima renovação registrada: " + date.format(new Date(value.subscription.nextRenewalAt))} />}
       </> : <PremiumMessage message="Nenhuma assinatura registrada." />}

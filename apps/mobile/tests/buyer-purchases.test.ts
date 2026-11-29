@@ -1,3 +1,10 @@
+import {
+  formatPixCountdown,
+  observePixDeadline,
+  pendingPixStatus,
+  pixRemainingMillis,
+  purchaseCancellationAvailable,
+} from "../../../packages/contracts/src/pix-countdown";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError, SortexClient, type Vault } from "../src/api/client";
@@ -459,4 +466,35 @@ test("native resolves missing windows only with live detail for the same campaig
   const before = observed.length;
   assert.equal((await model.availability(legacy.slug)).salesWindow?.status, "OPEN");
   assert.equal(observed.length - before, 1);
+});
+
+test("Pix: o relógio monotônico usa somente o vencimento confirmado pelo provedor", () => {
+  const deadline = observePixDeadline({
+    pixExpiresAt: "2026-11-29T16:30:00.000Z",
+    serverNow: "2026-11-29T13:00:00.000-03:00",
+  }, 12345, "2026-11-29T16:31:00.000Z");
+  assert.equal(pixRemainingMillis(deadline, 12345), 30 * 60 * 1000);
+  assert.equal(formatPixCountdown(pixRemainingMillis(deadline, 12345 + 1000)!), "29:59");
+  assert.equal(pixRemainingMillis(deadline, 12345 + 30 * 60 * 1000), 0);
+  assert.equal(pixRemainingMillis(deadline, 12344), null);
+});
+
+test("Pix: contrato ausente, sem fuso ou posterior ao limite da reserva não tem relógio", () => {
+  const serverNow = "2026-11-29T16:00:00.000Z";
+  assert.equal(observePixDeadline({ serverNow }, 99), null);
+  assert.equal(observePixDeadline({ pixExpiresAt: "2026-11-29T16:30:00" , serverNow }, 99), null);
+  assert.equal(observePixDeadline({ pixExpiresAt: "2026-11-29T16:32:00Z", serverNow },
+    99, "2026-11-29T16:31:00Z"), null);
+  assert.equal(pixRemainingMillis(observePixDeadline({
+    pixExpiresAt: "2026-11-29T16:30:00Z",
+    serverNow: "2026-11-29T16:30:01Z",
+  }, 10), 10), 0);
+});
+
+test("cancelar reserva requer confirmação explícita de nenhuma tentativa", () => {
+  assert.equal(purchaseCancellationAvailable({ status: "AWAITING_PAYMENT", paymentAttempted: false }), true);
+  assert.equal(purchaseCancellationAvailable({ status: "AWAITING_PAYMENT", paymentAttempted: true }), false);
+  assert.equal(purchaseCancellationAvailable({ status: "RESERVED" }), false);
+  assert.equal(purchaseCancellationAvailable({ status: "EXPIRED", paymentAttempted: false }), false);
+  assert.equal(pendingPixStatus("APPROVED"), false);
 });

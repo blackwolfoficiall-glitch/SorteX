@@ -129,6 +129,7 @@ describe('CampaignMilestonesService', () => {
         },
       ]);
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ publicationBlocked: false }]),
       campaign: {
         findUnique: jest.fn().mockResolvedValue({
           id: 'campaign-1',

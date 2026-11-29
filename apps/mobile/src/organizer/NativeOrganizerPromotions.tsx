@@ -45,12 +45,13 @@ import {
   type PromotionsSession,
 } from "./promotions";
 
-type Props = { client: PromotionsClient; session: PromotionsSession; draftCampaignId?: string };
+type Props = { client: PromotionsClient; session: PromotionsSession; draftCampaignId?: string; onCreateCampaign?: () => void };
 type Remote<T> =
   { kind: "ok"; data: T } | { kind: "loading" | "error" | "missing" };
 type Selection =
   { kind: "detail"; item: Promotion } | { kind: "form"; item?: Promotion };
 type Confirmation = { item: Promotion; action: PromotionAction };
+const number = new Intl.NumberFormat("pt-BR");
 const money = new Intl.NumberFormat("pt-BR", {
   style: "currency",
   currency: "BRL",
@@ -155,7 +156,7 @@ function summaryCaption(summary: PromotionSummary) {
 const failure =
   "Não foi possível confirmar a operação. Atualize a lista antes de tentar novamente.";
 
-export function NativeOrganizerPromotions({ client, session, draftCampaignId }: Props) {
+export function NativeOrganizerPromotions({ client, session, draftCampaignId, onCreateCampaign }: Props) {
   const theme = usePremiumTheme();
   const key = `${session.organizerId}:${session.revision}`;
   const initialFilters = { ...initialPromotionFilters, campaignId: draftCampaignId ?? "" };
@@ -256,7 +257,7 @@ export function NativeOrganizerPromotions({ client, session, draftCampaignId }: 
           (error.status === 400 || error.status === 409)
         ) {
           setProblem(
-            "A API rejeitou os dados. Confira o código, a oferta e os limites antes de tentar novamente.",
+            "Confira o código, a oferta e os limites antes de tentar novamente.",
           );
         } else {
           // An absent response is not evidence that creation did not happen.
@@ -347,6 +348,10 @@ export function NativeOrganizerPromotions({ client, session, draftCampaignId }: 
         execute={execute}
       />
     );
+  const noCampaigns = campaigns.kind === "ok" && !campaigns.data.length;
+  const canCreatePromotion = Boolean(draftCampaignId || campaigns.kind === "ok" && !noCampaigns);
+  const isFiltered = Boolean(!draftCampaignId && (query.search || query.campaignId || query.type || query.status));
+  const emptyList = list.kind === "ok" && !list.data.items.length;
   return (
     <PremiumPage title={draftCampaignId ? "Promoções do rascunho" : "Promoções"} top={false} bottom>
       <View style={[styles.hero, { backgroundColor: theme.purple }]}>
@@ -362,11 +367,9 @@ export function NativeOrganizerPromotions({ client, session, draftCampaignId }: 
       </View>
       {!!message && <PremiumMessage message={message} />}
       {!!problem && <PremiumMessage error message={problem} />}
-      <PremiumButton
-        filled
-        title="Criar promoção"
-        onPress={() => show({ kind: "form" })}
-      />
+      {!emptyList && canCreatePromotion && (
+        <PremiumButton filled title="Criar promoção" onPress={() => show({ kind: "form" })} />
+      )}
       {!draftCampaignId && (summary.kind === "ok" ? (
         <PremiumPanel title="Resumo da operação">
           <Copy muted>
@@ -478,17 +481,22 @@ export function NativeOrganizerPromotions({ client, session, draftCampaignId }: 
       {list.kind === "ok" ? (
         <PremiumPanel title="Promoções encontradas">
           <Copy>
-            {list.data.total} {list.data.total === 1 ? "registro" : "registros"}
+            {number.format(list.data.total)} {list.data.total === 1 ? "promoção" : "promoções"}
           </Copy>
-          {!list.data.items.length && (
-            <PremiumMessage
-              message={
-                page <= 1
-                  ? "Nenhuma promoção corresponde à consulta."
-                  : "Esta página não existe mais."
-              }
-            />
-          )}
+          {emptyList && <>
+            <Text accessible={false} style={[premiumTypography.title, { color: theme.accent }]}>✧</Text>
+            <PremiumMessage message={page > 1 ? "Esta página não tem ofertas. Volte para ver outras promoções."
+              : isFiltered ? "Nenhuma promoção corresponde aos filtros."
+              : noCampaigns && !draftCampaignId ? "Crie uma campanha antes de preparar uma promoção."
+              : "Ainda não há promoções. Prepare um cupom ou pacote para começar."} />
+            {page > 1 ? <PremiumButton title="Ir à primeira página" onPress={() => setPage(1)} /> :
+              isFiltered ? <PremiumButton title="Limpar filtros" onPress={resetFilters} /> :
+              noCampaigns && !draftCampaignId && onCreateCampaign ?
+                <PremiumButton title="Criar primeira campanha" onPress={onCreateCampaign} /> :
+                canCreatePromotion ?
+                  <PremiumButton filled title="Criar promoção" onPress={() => show({ kind: "form" })} /> :
+                  <PremiumButton title="Atualizar campanhas" onPress={reload} />}
+          </>}
           {list.data.items.map((item) => (
             <PremiumPanel key={item.id} title={item.name}>
               <Copy muted>{item.campaign.title}</Copy>
@@ -496,7 +504,7 @@ export function NativeOrganizerPromotions({ client, session, draftCampaignId }: 
                 {promotionTypes[item.type]} · {promotionStatuses[item.status]}
               </Copy>
               <Copy muted>
-                {item.usageCount} {item.usageCount === 1 ? "uso" : "usos"}
+                {number.format(item.usageCount)} {item.usageCount === 1 ? "uso" : "usos"}
               </Copy>
               <PremiumButton
                 title="Ver promoção"
@@ -506,7 +514,7 @@ export function NativeOrganizerPromotions({ client, session, draftCampaignId }: 
           ))}
           {list.data.pages > 1 && (
             <Copy muted>
-              Página {page} de {list.data.pages}
+              Página {number.format(page)} de {number.format(list.data.pages)}
             </Copy>
           )}
           {page > 1 && (
@@ -824,7 +832,7 @@ function PromotionDetail({
           </>
         )}
         {!isSupportedPromotion(item.type) && (
-          <PremiumMessage message="Este tipo é apenas consultável no app e não é aplicado ao preço da compra pela API atual." />
+          <PremiumMessage message="Você pode consultar este tipo de promoção no app. Ele não muda o preço da compra." />
         )}
       </PremiumPanel>
       {draftCampaignId ? (
@@ -925,7 +933,7 @@ function DetailReport({
       </Copy>
       {report.data.daily.map((d) => (
         <Copy key={d.date} muted>
-          {d.date.split("-").reverse().join("/")} UTC · {d.usages} uso(s) ·{" "}
+          {d.date.split("-").reverse().join("/")} (horário universal) · {number.format(d.usages)} uso(s) ·{" "}
           {money.format(d.revenue)}
         </Copy>
       ))}

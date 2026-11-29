@@ -199,7 +199,7 @@ export default function AdminOrganizadoresPage() {
                       <div className="sx-ao-badges">
                         <VerificationStatusBadge status={item.verificationStatus} />
                         {!item.user.isActive && <span className="sx-premium-badge sx-ao-inactive">Conta inativa</span>}
-                        {(item.campaignsBlocked || item.paymentsBlocked || item.payoutsBlocked) && <span className="sx-premium-badge">Com restrições</span>}
+                        {(item.campaignsBlocked || item.paymentsBlocked) && <span className="sx-premium-badge">Com restrições</span>}
                       </div>
                       <p className="sx-premium-muted">{item.user.email} · {item.phone}</p>
                       <p className="sx-premium-muted">{item.cnpj || item.cpf} · {item.city || 'Cidade não informada'}/{item.state || '--'}</p>

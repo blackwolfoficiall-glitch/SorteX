@@ -1,4 +1,8 @@
 import {
+  assertCampaignOperable,
+  lockCampaignOperation,
+} from '../common/campaign-operational-lock';
+import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -23,6 +27,11 @@ import { ReservationExpirationService } from './reservation-expiration.service';
 import { CrmSyncService } from '../crm/crm-sync.service';
 import { reservationPricing } from './reservation-pricing';
 import { releaseUnusedCouponCapacity } from './coupon-release';
+import {
+  isSerializationConflict,
+  serializationBackoff,
+} from '../common/serialization-conflict';
+import { MIN_PAYMENT_RESERVATION_SECONDS } from '../payments/pix-expiry-policy';
 import { serializableReservationTransition } from './reservation-transaction';
 import {
   campaignSalesBlockMessage,
@@ -34,12 +43,14 @@ const activeStatuses: PurchaseStatus[] = [
   PurchaseStatus.AWAITING_PAYMENT,
 ];
 const reservationSeconds = Math.max(
-  60,
-  Number(process.env.RESERVATION_TTL_SECONDS || 900),
+  MIN_PAYMENT_RESERVATION_SECONDS,
+  Number(process.env.RESERVATION_TTL_SECONDS) ||
+    MIN_PAYMENT_RESERVATION_SECONDS,
 );
 
 const purchaseInclude = {
   buyer: { select: { phone: true, email: true } },
+  payments: { select: { id: true }, take: 1 },
   campaign: {
     select: {
       id: true,
@@ -47,6 +58,7 @@ const purchaseInclude = {
       title: true,
       coverImage: true,
       organizerId: true,
+      publicationBlocked: true,
     },
   },
   promotion: {
@@ -140,6 +152,7 @@ export class PurchasesService {
     });
     if (existing && existing.buyerId !== buyerId)
       throw new ConflictException('Chave de idempotência já utilizada.');
+    if (existing) assertCampaignOperable(existing.campaign);
     return existing ? this.serialize(existing) : null;
   }
 
@@ -148,11 +161,14 @@ export class PurchasesService {
     const prior = await this.existingAttempt(input.idempotencyKey, user.id);
     if (prior) return prior;
 
-    const attempts = input.mode === NumberSelectionMode.RANDOM ? 4 : 1;
+    const attempts = 5;
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
         const result = await this.prisma.$transaction(
           async (transaction) => {
+            assertCampaignOperable(
+              await lockCampaignOperation(transaction, input.campaignId),
+            );
             await this.expiration.expireDueInTransaction(
               transaction,
               input.campaignId,
@@ -267,7 +283,10 @@ export class PurchasesService {
             user.id,
           );
           if (committed) return committed;
-          if (attempt + 1 < attempts) continue;
+          if (attempt + 1 < attempts) {
+            await serializationBackoff(attempt);
+            continue;
+          }
           throw new ConflictException(
             'Um ou mais números acabaram de ser reservados. Tente novamente.',
           );
@@ -590,6 +609,7 @@ export class PurchasesService {
       drawTime?: string | null;
       drawTimeZone?: string | null;
       purchasesBlocked: boolean;
+      publicationBlocked?: boolean;
       organizer?: {
         organizerProfile?: {
           paymentsBlocked: boolean;
@@ -599,6 +619,7 @@ export class PurchasesService {
     },
     user: AuthenticatedUser,
   ) {
+    assertCampaignOperable(campaign);
     if (campaign.status !== CampaignStatus.PUBLISHED)
       throw new BadRequestException('Esta campanha não aceita compras.');
     if (campaign.purchasesBlocked)
@@ -698,9 +719,13 @@ export class PurchasesService {
 
   private async publicCampaign(slug: string) {
     const campaign = await this.prisma.campaign.findFirst({
-      where: { slug, status: CampaignStatus.PUBLISHED },
+      where: {
+        slug,
+        status: CampaignStatus.PUBLISHED,
+        publicationBlocked: false,
+      },
     });
-    if (!campaign) throw new NotFoundException('Campanha não encontrada.');
+    if (!campaign) throw new NotFoundException('Campanha indisponível.');
     return campaign;
   }
 
@@ -713,8 +738,9 @@ export class PurchasesService {
 
   private isConcurrencyError(error: unknown) {
     return (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      ['P2002', 'P2034'].includes(error.code)
+      isSerializationConflict(error) ||
+      (error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002')
     );
   }
 
@@ -726,11 +752,18 @@ export class PurchasesService {
       total: Prisma.Decimal;
       status: PurchaseStatus;
       tickets: unknown[];
+      campaign?: { publicationBlocked?: boolean; [key: string]: unknown };
       buyer?: { email: string };
+      payments?: Array<{ id: string }>;
     },
   >(purchase: T) {
+    const { publicationBlocked: _privateFlag, ...campaign } =
+      purchase.campaign ?? {};
+    const { payments, ...fields } = purchase;
     return {
-      ...purchase,
+      ...fields,
+      ...(payments && { paymentAttempted: payments.length > 0 }),
+      ...(purchase.campaign && { campaign }),
       unitPrice: Number(purchase.unitPrice),
       subtotal: Number(purchase.subtotal),
       discount: Number(purchase.discount),

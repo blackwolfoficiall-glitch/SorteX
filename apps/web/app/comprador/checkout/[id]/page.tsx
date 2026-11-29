@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -17,12 +17,17 @@ import MercadoPagoCardBrick from "@/components/payments/MercadoPagoCardBrick";
 import PixPaymentView from "@/components/payments/PixPaymentView";
 import ReservationCountdown from "@/components/purchases/ReservationCountdown";
 import {
-  cancelPayment,
   createPixPayment,
+  PaymentRequestError,
   getPaymentByPurchase,
   refreshPaymentStatus,
 } from "@/lib/payments/client";
 import type { Payment } from "@/lib/payments/types";
+import { hasConfirmedTitles } from "@/lib/payments/checkout-state";
+import {
+  pendingPixStatus,
+  purchaseCancellationAvailable,
+} from "../../../../../../packages/contracts/src/pix-countdown";
 import { cancelPurchase, getPurchase } from "@/lib/purchases/client";
 import { purchaseStatusLabels } from "@/lib/purchases/status";
 import type { Purchase } from "@/lib/purchases/types";
@@ -32,6 +37,10 @@ const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL
 
 export default function CheckoutPage() {
   const { id } = useParams<{ id: string }>();
+  return <Checkout key={id} id={id} />;
+}
+
+function Checkout({ id }: { id: string }) {
   const router = useRouter();
   const [purchase, setPurchase] = useState<Purchase | null>(null);
   const [payment, setPayment] = useState<Payment | null>(null);
@@ -41,74 +50,93 @@ export default function CheckoutPage() {
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState("");
-
-  useEffect(() => {
-    getPurchase(id)
-      .then(setPurchase)
-      .catch((cause) =>
-        setError(
-          cause instanceof Error ? cause.message : "Reserva não encontrada.",
-        ),
-      );
-    getPaymentByPurchase(id)
-      .then(setPayment)
-      .catch(() => undefined);
-  }, [id]);
-
-  useEffect(() => {
-    if (!payment?.id || payment.status === "APPROVED") return;
-    const timer = window.setInterval(() => {
-      refreshPaymentStatus(payment.id)
-        .then((latest) => {
-          setRefreshError("");
-          setPayment(latest);
-          if (latest.status === "APPROVED") {
-            router.replace(`/comprador/pagamento/sucesso/${latest.id}`);
-          }
-        })
-        .catch(() =>
-          setRefreshError(
-            "Não foi possível consultar agora. Tente novamente em instantes.",
-          ),
-        );
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [payment?.id, payment?.status, router]);
+  const [paymentLookup, setPaymentLookup] =
+    useState<"checking" | "none" | "present" | "unknown">("checking");
+  const attemptedHere = useRef(false);
+  const cancelling = useRef(false);
+  const refreshInFlight = useRef(false);
+  const [hasAttemptedHere, setHasAttemptedHere] = useState(false);
 
   const receivePayment = useCallback(
-    (created: Payment) => {
-      setPayment(created);
-      if (created.status === "APPROVED") {
-        router.replace(`/comprador/pagamento/sucesso/${created.id}`);
-      }
-    },
-    [router],
-  );
-
-  async function refreshStatus() {
-    if (!payment || refreshing) return;
-    setRefreshing(true);
-    setRefreshError("");
-    try {
-      const latest = await refreshPaymentStatus(payment.id);
+    (latest: Payment) => {
+      if (latest.purchaseId !== id) return;
       setPayment(latest);
-      if (latest.status === "APPROVED") {
+      setPaymentLookup("present");
+      if (hasConfirmedTitles(latest)) {
         router.replace(`/comprador/pagamento/sucesso/${latest.id}`);
       }
+    },
+    [id, router],
+  );
+
+  useEffect(() => {
+    let active = true;
+    getPurchase(id)
+      .then((value) => { if (active) setPurchase(value); })
+      .catch((cause) => {
+        if (active) setError(
+          cause instanceof Error ? cause.message : "Reserva não encontrada.",
+        );
+      });
+    getPaymentByPurchase(id)
+      .then((value) => { if (active) receivePayment(value); })
+      .catch((cause) => {
+        if (active) setPaymentLookup(
+          cause instanceof PaymentRequestError && cause.status === 404
+            ? "none"
+            : "unknown",
+        );
+      });
+    return () => { active = false; };
+  }, [id, receivePayment]);
+
+  const refreshStatus = useCallback(async () => {
+    if (!payment || refreshInFlight.current) return;
+    refreshInFlight.current = true;
+    setRefreshing(true);
+    try {
+      const latest = await refreshPaymentStatus(payment.id);
+      setRefreshError("");
+      receivePayment(latest);
     } catch {
       setRefreshError(
         "Não foi possível consultar agora. Tente novamente em instantes.",
       );
     } finally {
+      refreshInFlight.current = false;
       setRefreshing(false);
+    }
+  }, [payment, receivePayment]);
+
+  useEffect(() => {
+    if (!payment || !pendingPixStatus(payment.status) || refreshing) return;
+    const timer = window.setTimeout(() => void refreshStatus(), refreshError ? 10000 : 5000);
+    return () => window.clearTimeout(timer);
+  }, [payment, refreshStatus, refreshError, refreshing]);
+
+  const startPaymentAttempt = useCallback(() => {
+    if (cancelling.current) throw new Error("A reserva está sendo cancelada.");
+    attemptedHere.current = true;
+    setHasAttemptedHere(true);
+  }, []);
+
+  async function retryLookup() {
+    setPaymentLookup("checking");
+    try {
+      receivePayment(await getPaymentByPurchase(id));
+    } catch (cause) {
+      setPaymentLookup(cause instanceof PaymentRequestError && cause.status === 404
+        ? "none"
+        : "unknown");
     }
   }
 
   async function payPix() {
-    if (!acceptedTerms) return;
+    if (!acceptedTerms || busy || cancelling.current || attemptedHere.current) return;
     setBusy(true);
     setError("");
     try {
+      startPaymentAttempt();
       receivePayment(await createPixPayment(id));
     } catch (cause) {
       setError(
@@ -122,22 +150,29 @@ export default function CheckoutPage() {
   }
 
   async function cancel() {
-    if (!purchase) return;
+    if (!purchase || purchase.id !== id || payment || paymentLookup !== "none" ||
+      !purchaseCancellationAvailable(purchase) || attemptedHere.current || cancelling.current) return;
+    cancelling.current = true;
     setBusy(true);
     try {
-      if (payment) await cancelPayment(payment.id);
-      else await cancelPurchase(purchase.id);
+      await cancelPurchase(purchase.id);
       router.push(`/campanha/${purchase.campaign.slug}`);
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Não foi possível cancelar.",
       );
     } finally {
+      cancelling.current = false;
       setBusy(false);
     }
   }
 
   const isOpen = purchase?.status === "RESERVED" || purchase?.status === "AWAITING_PAYMENT";
+  const noAttempt = !!purchase && purchase.id === id &&
+    purchaseCancellationAvailable(purchase) && paymentLookup === "none" &&
+    !payment && !hasAttemptedHere;
+  const mayHaveAttempt = purchase?.paymentAttempted !== false ||
+    Boolean(payment) || hasAttemptedHere || paymentLookup !== "none";
   return (
     <PremiumScope className={styles.page}>
       <div className={styles.wrap}>
@@ -170,7 +205,7 @@ export default function CheckoutPage() {
                   </div>
                   <span className={styles.icon}><Ticket size={20} aria-hidden="true" /></span>
                 </header>
-                {isOpen && <div className={styles.timer}>
+                {isOpen && noAttempt && <div className={styles.timer}>
                   <p>Tempo restante da reserva</p>
                   <div><ReservationCountdown expiresAt={purchase.expiresAt} /></div>
                 </div>}
@@ -190,7 +225,7 @@ export default function CheckoutPage() {
             </div>
             <section className={styles.card} aria-labelledby="checkout-payment">
               <h2 id="checkout-payment">Pagamento</h2>
-              {purchase.status === "EXPIRED" ? (
+              {purchase.status === "EXPIRED" && !mayHaveAttempt ? (
                 <div className={styles.expired}>
                   <AlertCircle aria-hidden="true" size={30} />
                   <h3>O tempo da sua reserva terminou.</h3>
@@ -199,10 +234,27 @@ export default function CheckoutPage() {
                     Iniciar nova reserva
                   </Link>
                 </div>
-              ) : payment?.method === "PIX" && payment.status !== "REJECTED" ? (
+              ) : payment?.method === "PIX" ? (
                 <div className={styles.pix}>
                   <PixPaymentView payment={payment} refreshing={refreshing} refreshError={refreshError} onRefresh={refreshStatus} />
                 </div>
+              ) : payment?.status === "APPROVED" ? (
+                <p role="status" className={styles.notice}>
+                  Pagamento registrado pelo provedor. A confirmação dos títulos ainda não está disponível.
+                </p>
+              ) : !isOpen || (!noAttempt && !(payment?.method === "CREDIT_CARD" && payment.status === "REJECTED")) ? (
+                <>
+                  <p role="status" className={styles.notice}>
+                    {paymentLookup === "checking"
+                      ? "Consultando se há pagamento iniciado…"
+                      : "Aguarde a confirmação do provedor sobre o pedido antes de tentar pagar novamente."}
+                  </p>
+                  {!payment && paymentLookup !== "checking" && busy === false && (
+                    <button type="button" className={`${styles.control} ${styles.full}`} onClick={() => void retryLookup()}>
+                      Consultar pagamento
+                    </button>
+                  )}
+                </>
               ) : (
                 <>
                   <div className={styles.methods} role="group" aria-label="Forma de pagamento">
@@ -221,7 +273,7 @@ export default function CheckoutPage() {
                   ) : (
                     <div>
                       {!acceptedTerms ? <p className={styles.notice}>Aceite os termos para abrir o formulário seguro.</p> : (
-                        <MercadoPagoCardBrick purchaseId={purchase.id} amount={purchase.total} enabled={acceptedTerms} onPayment={receivePayment} />
+                        <MercadoPagoCardBrick purchaseId={purchase.id} amount={purchase.total} enabled={acceptedTerms} onPayment={receivePayment} onAttempt={startPaymentAttempt} />
                       )}
                     </div>
                   )}
@@ -230,9 +282,15 @@ export default function CheckoutPage() {
                   </p>}
                 </>
               )}
-              {purchase.status !== "EXPIRED" && <button type="button" className={`${styles.control} ${styles.full}`} disabled={busy} onClick={cancel}>
-                Cancelar e voltar
-              </button>}
+              {noAttempt ? (
+                <button type="button" className={`${styles.control} ${styles.full}`} disabled={busy} onClick={cancel}>
+                  Cancelar e voltar
+                </button>
+              ) : (purchase.status !== "EXPIRED" || mayHaveAttempt) && (
+                <Link href={`/campanha/${purchase.campaign.slug}`} className={`${styles.control} ${styles.full}`}>
+                  Voltar à campanha
+                </Link>
+              )}
               <Link href="/comprador/meus-numeros" className={`${styles.control} ${styles.full}`}>Ver meus títulos</Link>
             </section>
           </div>
