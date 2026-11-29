@@ -1,4 +1,4 @@
-/* Code-only update of the existing isolated QA Function. No DB or payment inputs. */
+/* Isolated QA Function update: code, exact version and UTC only. No DB or payment inputs. */
 'use strict';
 const { readFile } = require('node:fs/promises');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -104,6 +104,9 @@ async function rollout({ env = process.env, request = fetch, load = readFile, sl
   const probeRuntime = () => Promise.all([get(origin + '/health'), get(origin + '/health/ready')]);
   const readyQa = r => r.status === 'ready' && r.database === 'up' &&
     r.storage === (storageMode === 'private-neon-s3' ? 'up' : 'disabled');
+  const verifiedRuntime = (h, expected) => h?.status === 'ok' &&
+    h.version === expected && h.revision === expected && h.timeZone === 'UTC' &&
+    h.paymentEnvironment === 'sandbox' && h.featureRealPayments === false;
   const [health, ready] = await probeRuntime();
   if (health.status !== 'ok' || health.version !== baseline || !readyQa(ready)) {
     throw Error('SHA, banco e modo de storage QA de base não confirmados.');
@@ -113,11 +116,16 @@ async function rollout({ env = process.env, request = fetch, load = readFile, sl
       !sameNames(safeKeys(preWrite.active, storageMode), keys)) {
     throw Error('A publicação/configuração de base mudou; não sobrescrever.');
   }
-  if (baseline === revision) return { id: baselineDeploymentId, unchanged: true };
+  if (baseline === revision) {
+    if (!keys.includes('TZ') || !verifiedRuntime(health, revision))
+      throw Error('A revisão existente não comprova UTC e pagamentos isolados; nada foi alterado.');
+    return { id: baselineDeploymentId, unchanged: true };
+  }
+  const expectedKeys = [...new Set([...keys, 'TZ'])].sort();
 
   const form = new FormData();
   form.set('zip', new Blob([zip], { type: 'application/zip' }), 'sortex-api.zip');
-  form.set('environment', JSON.stringify({ APP_VERSION: revision }));
+  form.set('environment', JSON.stringify({ APP_VERSION: revision, TZ: 'UTC' }));
   const receipt = await api(functionPath + '/deployments', { method: 'POST', body: form });
   const id = receipt.deployment?.id ?? receipt.id;
   if (!Number.isSafeInteger(id) || id <= baselineDeploymentId) throw Error('Neon não confirmou uma nova publicação.');
@@ -125,14 +133,14 @@ async function rollout({ env = process.env, request = fetch, load = readFile, sl
     const found = await state();
     if (found.current.id !== id || found.current.status === 'failed') throw Error('Publicação QA mudou ou falhou.');
     if (sameDeployment(found, id)) {
-      if (!sameNames(safeKeys(found.active, storageMode), keys)) throw Error('Os nomes do ambiente QA mudaram.');
+      if (!sameNames(safeKeys(found.active, storageMode), expectedKeys)) throw Error('Os nomes do ambiente QA mudaram.');
       let probe;
       try { probe = await probeRuntime(); }
       catch { /* cold start */ }
-      if (probe?.[0].version === revision && probe[0].status === 'ok' && readyQa(probe[1])) {
+      if (verifiedRuntime(probe?.[0], revision) && readyQa(probe[1])) {
         await checkPrivateBucket();
         const confirmed = await state();
-        if (!sameDeployment(confirmed, id) || !sameNames(safeKeys(confirmed.active, storageMode), keys)) {
+        if (!sameDeployment(confirmed, id) || !sameNames(safeKeys(confirmed.active, storageMode), expectedKeys)) {
           throw Error('A publicação/configuração divergiu durante a verificação.');
         }
         return { id, unchanged: false };

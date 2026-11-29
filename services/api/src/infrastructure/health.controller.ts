@@ -1,17 +1,17 @@
-import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Header, ServiceUnavailableException } from '@nestjs/common';
 import { Public } from '../auth/decorators/public.decorator';
 import { PrismaService } from '../prisma/prisma.service';
 import { isLocalUploadStorageReady } from '../organizers/local-upload-storage';
 import { HeadBucketCommand } from '@aws-sdk/client-s3';
 import { objectStorage, usesObjectStorage } from '../organizers/object-storage';
+import { healthRuntime } from './health-runtime';
 @Controller('health')
 export class HealthController {
   constructor(private readonly p: PrismaService) {}
-  @Get() @Public() health() {
+  @Get() @Public() @Header('Cache-Control', 'no-store') health() {
     return {
       status: 'ok',
-      version: process.env.APP_VERSION || '1.0.0',
-      environment: process.env.NODE_ENV || 'development',
+      ...healthRuntime(),
       timestamp: new Date().toISOString(),
     };
   }

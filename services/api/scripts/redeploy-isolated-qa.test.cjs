@@ -19,11 +19,11 @@ const env = {
   SORTEX_QA_EXPECTED_STORAGE: 'private-neon-s3', QA_ENABLE: 'yes', SORTEX_QA_NEON_API_KEY: 'synthetic-only',
 };
 function harness({
-  previousVersion = baseline, variables = privateNames, previousId = 9, after = variables,
+  previousVersion = baseline, variables = privateNames, previousId = 9, after = [...new Set([...variables, 'TZ'])],
   currentId = previousId, baseStorage = 'up', finalStorage = baseStorage, storageMetadata = {},
   bucket = { name: 'sortex-qa-media', access_level: 'private', inherited: false },
   finalBucket = bucket, plan = 'free_v3', branchProject = project, takeoverAt = 0,
-  loseReceipt = false, receiptId = 10,
+  loseReceipt = false, receiptId = 10, baseRuntime = {}, finalRuntime = {},
 } = {}) {
   const posts = [];
   const calls = [];
@@ -51,7 +51,13 @@ function harness({
       enabled: true, s3_endpoint: endpoint, region: 'us-east-1', force_path_style: true, ...storageMetadata,
     });
     if (u.pathname.endsWith('/buckets')) return Response.json({ buckets: [posts.length ? finalBucket : bucket] });
-    if (u.pathname.endsWith('/health')) return Response.json({ status: 'ok', version: posts.length ? revision : previousVersion });
+    if (u.pathname.endsWith('/health')) return Response.json({
+      status: 'ok', version: posts.length ? revision : previousVersion,
+      ...(posts.length ? {
+        revision, timeZone: 'UTC', paymentEnvironment: 'sandbox', featureRealPayments: false,
+        ...finalRuntime,
+      } : baseRuntime),
+    });
     if (u.pathname.endsWith('/health/ready')) return Response.json({
       status: 'ready', database: 'up', storage: posts.length ? finalStorage : baseStorage,
     });
@@ -65,12 +71,12 @@ function harness({
     env: { ...env, ...overrides }, request, load: async () => Buffer.from('PKaa'), sleep: async () => {},
   }) };
 }
-test('uses exact private Neon storage before/after and changes only code and APP_VERSION', async () => {
+test('uses exact private Neon storage before/after and changes only code, APP_VERSION and UTC', async () => {
   const h = harness();
   assert.deepEqual(await h.run(), { id: 10, unchanged: false });
   assert.equal(h.posts.length, 1);
   assert.deepEqual([...h.posts[0].keys()].sort(), ['environment', 'zip']);
-  assert.deepEqual(JSON.parse(h.posts[0].get('environment')), { APP_VERSION: revision });
+  assert.deepEqual(JSON.parse(h.posts[0].get('environment')), { APP_VERSION: revision, TZ: 'UTC' });
   assert.equal(h.calls.filter(href => href.endsWith('/buckets')).length, 2);
 });
 test('explicitly disabled mode preserves disabled storage without probing bucket endpoints', async () => {
@@ -121,11 +127,13 @@ test('rejects missing, public, inherited or differently scoped bucket and wrong 
     assert.equal(h.posts.length, 0);
   }
 });
-test('a matching candidate is a no-op only when the baseline receipt and storage match', async () => {
-  const h = harness();
+test('matching candidate is a no-op only when baseline receipt and runtime QA proof match', async () => {
+  const h = harness({ variables: [...privateNames, 'TZ'],
+    baseRuntime: { revision: baseline, timeZone: 'UTC', paymentEnvironment: 'sandbox', featureRealPayments: false },
+  });
   assert.deepEqual(await h.run({ SORTEX_QA_CODE_SHA: baseline }), { id: 9, unchanged: true });
   assert.equal(h.posts.length, 0);
-  for (const scenario of [{ previousId: 10 }, { baseStorage: 'disabled' }]) {
+  for (const scenario of [{}, { variables: [...privateNames, 'TZ'] }, { previousId: 10 }, { baseStorage: 'disabled' }]) {
     const h = harness(scenario);
     await assert.rejects(h.run({ SORTEX_QA_CODE_SHA: baseline }));
     assert.equal(h.posts.length, 0);
@@ -135,6 +143,12 @@ test('fails closed without another write after loss of flags, readiness, receipt
   for (const scenario of [
     { after: privateNames.filter(x => x !== 'JWT_ACCESS_SECRET') }, { after: [...privateNames, 'UNRELATED_FLAG'] },
     { finalStorage: 'disabled' }, { takeoverAt: 4 },
+    { after: privateNames },
+    { finalRuntime: { revision: baseline } },
+    { finalRuntime: { timeZone: 'America/Sao_Paulo' } },
+    { finalRuntime: { paymentEnvironment: 'production' } },
+    { finalRuntime: { featureRealPayments: true } },
+    { finalRuntime: { featureRealPayments: null } },
     { finalBucket: { name: 'sortex-qa-media', access_level: 'public' } },
     { loseReceipt: true }, { receiptId: 9 },
   ]) {
