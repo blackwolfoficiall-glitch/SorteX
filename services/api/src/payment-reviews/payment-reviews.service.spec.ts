@@ -127,6 +127,29 @@ describe('payment review service', () => {
     expect(prisma.paymentReviewHeartbeat.upsert).not.toHaveBeenCalled();
   });
 
+  it('counts old manual cases only with a configured age threshold', async () => {
+    const { service, prisma } = fixture();
+    delete process.env.SORTEX_PAYMENT_EXPIRY_MANUAL_ALERT_MINUTES;
+    await expect(service.overview('1')).resolves.toMatchObject({
+      overdue: null,
+    });
+    process.env.SORTEX_PAYMENT_EXPIRY_MANUAL_ALERT_MINUTES = '30';
+    prisma.paymentExpirationReview.count
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(4)
+      .mockResolvedValueOnce(2);
+    await expect(service.overview('1')).resolves.toMatchObject({
+      manual: 4,
+      overdue: 2,
+    });
+    expect(prisma.paymentExpirationReview.count).toHaveBeenLastCalledWith({
+      where: {
+        state: 'MANUAL',
+        createdAt: { lte: new Date(now.getTime() - 30 * 60_000) },
+      },
+    });
+  });
+
   it('does not invoke the service when token is missing or opt-in is absent', () => {
     const { service } = fixture();
     const controller = new PaymentReviewWorkerController(service);

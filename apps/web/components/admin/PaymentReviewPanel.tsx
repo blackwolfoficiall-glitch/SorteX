@@ -16,6 +16,7 @@ type ReviewItem = {
   reason: string;
   attempts: number;
   reservedTickets: number;
+  overdue: boolean;
   expiresAt: string;
   createdAt: string;
   nextCheckAt: string;
@@ -30,6 +31,7 @@ type Data = {
   };
   manual: number;
   pending: number;
+  overdue: number | null;
   page: number;
   pageSize: number;
   items: ReviewItem[];
@@ -177,6 +179,12 @@ export function PaymentReviewPanel({ compact = false }: { compact?: boolean }) {
           )}
         </>
       )}
+      {typeof data?.overdue === "number" && data.overdue > 0 && (
+        <p role="alert" className="font-semibold text-amber-800">
+          {data.overdue} {data.overdue === 1 ? "caso acima" : "casos acima"} do
+          prazo de análise configurado.
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-red-700">
           {privateFailure
@@ -223,6 +231,7 @@ export function PaymentReviewPanel({ compact = false }: { compact?: boolean }) {
                         <td className="p-2">
                           {reviewMessages[item.reason] ??
                             "Conferência necessária"}
+                          {item.overdue && " · prazo de análise excedido"}
                         </td>
                         <td className="p-2">{item.reservedTickets}</td>
                         <td className="p-2">{formatTime(item.expiresAt)}</td>

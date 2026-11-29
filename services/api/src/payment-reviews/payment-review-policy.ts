@@ -54,6 +54,13 @@ export function paymentReviewConfig(env: NodeJS.ProcessEnv = process.env) {
         1440,
         15,
       ) * 60_000,
+    manualAlertMs:
+      boundedNumber(
+        env.SORTEX_PAYMENT_EXPIRY_MANUAL_ALERT_MINUTES,
+        1,
+        10_080,
+        0,
+      ) * 60_000,
     maxAutomaticAttempts: boundedNumber(
       env.SORTEX_PAYMENT_EXPIRY_AUTO_ATTEMPTS,
       1,

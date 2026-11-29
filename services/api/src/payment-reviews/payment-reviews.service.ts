@@ -195,7 +195,12 @@ export class PaymentReviewsService {
         : 1;
     const page = Math.max(1, pageValue);
     const pageSize = 25;
-    const [record, pending, manual, items] = await Promise.all([
+    const config = paymentReviewConfig();
+    const now = new Date();
+    const manualCutoff = config.manualAlertMs
+      ? new Date(now.getTime() - config.manualAlertMs)
+      : null;
+    const [record, pending, manual, overdue, items] = await Promise.all([
       this.prisma.paymentReviewHeartbeat.findUnique({
         where: { id: heartbeatId },
         select: {
@@ -208,6 +213,11 @@ export class PaymentReviewsService {
         where: { state: 'PENDING' },
       }),
       this.prisma.paymentExpirationReview.count({ where: { state: 'MANUAL' } }),
+      manualCutoff
+        ? this.prisma.paymentExpirationReview.count({
+            where: { state: 'MANUAL', createdAt: { lte: manualCutoff } },
+          })
+        : null,
       this.prisma.paymentExpirationReview.findMany({
         where: { state: 'MANUAL' },
         orderBy: [{ createdAt: 'asc' }, { paymentId: 'asc' }],
@@ -241,10 +251,11 @@ export class PaymentReviewsService {
     return {
       heartbeat: {
         ...record,
-        state: heartbeatStatus(paymentReviewConfig(), record, new Date()),
+        state: heartbeatStatus(config, record, now),
       },
       pending,
       manual,
+      overdue,
       page,
       pageSize,
       items: items.map(({ payment, ...item }) => ({
@@ -252,6 +263,7 @@ export class PaymentReviewsService {
         purchaseId: payment.purchaseId,
         expiresAt: payment.purchase.expiresAt,
         reservedTickets: payment.purchase._count.tickets,
+        overdue: Boolean(manualCutoff && item.createdAt <= manualCutoff),
       })),
     };
   }

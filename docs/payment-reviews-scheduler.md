@@ -35,3 +35,8 @@ sem título não são tratadas como venda concluída.
 Se o agendador parar, investigue o acionador e a última resposta do endpoint,
 sem soltar a reserva ou reenviar pagamento. Desative apenas o flag do worker
 para suspender novos ticks; a fila e seu histórico permanecem.
+
+O alerta de idade de casos manuais é separado do batimento. Ao configurar
+`SORTEX_PAYMENT_EXPIRY_MANUAL_ALERT_MINUTES`, o painel destaca a quantidade de
+casos abertos há pelo menos esse tempo. Sem valor válido, este alerta de idade
+fica desligado. Ele não altera pagamentos nem expira reservas.
