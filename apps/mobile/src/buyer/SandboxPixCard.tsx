@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { AppState, Pressable, Text, View } from "react-native";
+import {
+  formatPixCountdown,
+  observePixDeadline,
+  pendingPixStatus,
+  pixRemainingMillis,
+} from "../../../../packages/contracts/src/pix-countdown";
 import type { SortexClient } from "../api/client";
 import { Button, Notice, money, s } from "../components/ui";
 import {
@@ -31,6 +37,35 @@ export function SandboxPixCard({
   const [error, setError] = useState("");
   const [uncertain, setUncertain] = useState(false);
   const lock = useRef(false);
+  const [resumeRevision, setResumeRevision] = useState(0);
+  const [clockSuspended, setClockSuspended] = useState(false);
+  const [, tick] = useState(0);
+  const providerExpiry = payment?.pixExpiresAt;
+  const serverNow = payment?.serverNow;
+  const deadline = useMemo(
+    () => observePixDeadline({ pixExpiresAt: providerExpiry, serverNow }, performance.now()),
+    [providerExpiry, serverNow],
+  );
+  const remaining = pixRemainingMillis(deadline, performance.now());
+  const pending = payment ? pendingPixStatus(payment.status) : false;
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      setClockSuspended(true);
+      if (state === "active") setResumeRevision((value) => value + 1);
+    });
+    return () => subscription.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!pending || !deadline || clockSuspended) return;
+    const timer = setInterval(() => {
+      tick((value) => value + 1);
+      if (pixRemainingMillis(deadline, performance.now()) === 0)
+        clearInterval(timer);
+    }, 250);
+    return () => clearInterval(timer);
+  }, [clockSuspended, deadline, pending]);
 
   useEffect(() => {
     let mounted = true;
@@ -45,6 +80,7 @@ export function SandboxPixCard({
         const current = await api.get(order.id);
         if (!mounted) return;
         setPayment(current);
+        setClockSuspended(AppState.currentState === "background" || AppState.currentState === "inactive");
         setEnabled(true);
       })
       .catch(() => {
@@ -53,11 +89,11 @@ export function SandboxPixCard({
     return () => {
       mounted = false;
     };
-  }, [api, order.id]);
+  }, [api, order.id, resumeRevision]);
 
   async function action(create: boolean) {
     if (lock.current) return;
-    if (create && (!accepted || !isActiveReservation(order))) return;
+    if (create && (!accepted || !canCreate)) return;
     lock.current = true;
     setBusy(true);
     setError("");
@@ -70,6 +106,7 @@ export function SandboxPixCard({
         ? await api.create(order.id, accepted)
         : await api.get(order.id);
       setPayment(value);
+      setClockSuspended(AppState.currentState === "background" || AppState.currentState === "inactive");
       setUncertain(false);
       if (value?.status === "APPROVED" && order.status !== "PAID")
         onOrderChanged();
@@ -99,7 +136,8 @@ export function SandboxPixCard({
   }
 
   const canCreate =
-    isActiveReservation(order) && (!payment || payment.awaitingProvider);
+    !clockSuspended && isActiveReservation(order) &&
+    (payment ? payment.awaitingProvider : order.paymentAttempted === false);
   return (
     <View style={s.card}>
       <Text accessibilityRole="header" style={s.label}>
@@ -114,9 +152,17 @@ export function SandboxPixCard({
           <Text style={s.text}>
             {money(payment.amount)} · {sandboxPixStatuses[payment.status]}
           </Text>
-          {payment.awaitingProvider && (
-            <Notice message="Aguardando retorno do provedor de teste." />
-          )}
+          {pending && remaining !== null && !clockSuspended && remaining > 0 ? (
+            <Text accessibilityLiveRegion="none" style={s.text}>
+              Tempo restante do Pix: {formatPixCountdown(remaining)}
+            </Text>
+          ) : pending ? (
+            <Notice message={remaining === 0 && !clockSuspended
+              ? "O prazo deste Pix terminou. Aguarde a confirmação do provedor sobre o pedido."
+              : "Aguardando confirmação do prazo pelo provedor de teste."} />
+          ) : payment.status === "APPROVED" && order.status !== "PAID" ? (
+            <Notice message="Pagamento registrado pelo provedor. A confirmação dos títulos ainda não está disponível." />
+          ) : null}
         </>
       )}
       {error ? <Notice error message={error} /> : null}

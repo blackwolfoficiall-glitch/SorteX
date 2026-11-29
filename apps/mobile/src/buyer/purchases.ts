@@ -33,6 +33,7 @@ export type NumbersPage = {
 export type BuyerOrder = Purchase & {
   expiresAt: string | null;
   idempotencyKey?: string | null;
+  paymentAttempted?: boolean;
   unitPrice: number;
   subtotal: number;
   discount: number;

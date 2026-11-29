@@ -21,6 +21,7 @@ export type Purchase = {
   campaignId: string;
   promotionId: string | null;
   status: PurchaseStatus;
+  paymentAttempted?: boolean;
   selectionMode: "RANDOM" | "MANUAL";
   quantity: number;
   unitPrice: number;

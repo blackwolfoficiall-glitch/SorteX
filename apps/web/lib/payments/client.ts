@@ -65,9 +65,6 @@ export function getMyPayments(status?: PaymentStatus) {
     `/api/payments/my${status ? `?status=${status}` : ""}`,
   );
 }
-export function cancelPayment(id: string) {
-  return request<Payment>(`/api/payments/${id}/cancel`, { method: "POST" });
-}
 export function getPaymentConfig() {
   return request<PaymentConfig>("/api/payments/config");
 }

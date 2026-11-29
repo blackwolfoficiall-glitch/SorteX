@@ -900,7 +900,7 @@ function Orders({ navigation, route }: any) {
     />
   ) : null;
 }
-function OrderDetail({ route }: any) {
+function OrderDetail({ route, navigation }: any) {
   const auth = useSyncExternalStore(client.subscribe, client.snapshot);
   const revision = useSyncExternalStore(client.subscribe, client.activeSessionRevision);
   const orderId = route?.params?.orderId ?? route?.params?.item?.id;
@@ -920,10 +920,10 @@ function OrderDetail({ route }: any) {
     ) : null;
   }
   return auth.user.role === "BUYER" ? (
-    <BuyerOrderDetail key={`${auth.user.id}:${revision}:${orderId}`} route={route} orderId={orderId} />
+    <BuyerOrderDetail key={`${auth.user.id}:${revision}:${orderId}`} route={route} orderId={orderId} navigation={navigation} />
   ) : null;
 }
-function BuyerOrderDetail({ route, orderId }: any) {
+function BuyerOrderDetail({ route, orderId, navigation }: any) {
   const nativeBuyer = reservationTestsEnabled;
   const state = useData<Purchase>(nativeBuyer ? null : `/purchases/${orderId}`);
   const tickets = useData<any>(nativeBuyer || state.data?.status !== "PAID"
@@ -935,6 +935,7 @@ function BuyerOrderDetail({ route, orderId }: any) {
   if (nativeBuyer) return (
     <Page title="Pedido">
       <NativeBuyerOrder client={client} orderId={orderId}
+        onCampaign={(campaign) => navigation.navigate("Campaign", { item: campaign })}
         totalNumbers={typeof route.params.totalNumbers === "number" ? route.params.totalNumbers : undefined} />
     </Page>
   );

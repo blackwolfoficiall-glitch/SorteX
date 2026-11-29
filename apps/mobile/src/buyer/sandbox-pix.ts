@@ -21,6 +21,8 @@ export type SandboxPix = {
   status: keyof typeof sandboxPixStatuses;
   amount: number;
   expiresAt: string | null;
+  pixExpiresAt?: string | null;
+  serverNow?: string;
   environment: "sandbox";
   awaitingProvider: boolean;
 };

@@ -9,6 +9,7 @@ import { Alert, Pressable, Text, View } from "react-native";
 import { randomUUID } from "expo-crypto";
 import type { Campaign } from "../../../../packages/contracts/src/mobile";
 import { salesWindowMessage } from "../../../../packages/contracts/src/campaign-sales-window";
+import { purchaseCancellationAvailable } from "../../../../packages/contracts/src/pix-countdown";
 import { ApiError, type SortexClient } from "../api/client";
 import { Button, Field, Notice, money, s, status } from "../components/ui";
 import {
@@ -58,9 +59,9 @@ function ReservationSummary({ order }: { order: BuyerOrder }) {
         )}
       <Notice message={orderStatus(order.status)} />
       {order.expiresAt &&
-        ["RESERVED", "AWAITING_PAYMENT"].includes(order.status) && (
+        purchaseCancellationAvailable(order) && (
           <Notice
-            message={`Prazo informado pelo servidor: ${new Date(order.expiresAt).toLocaleString("pt-BR")}`}
+            message={`Prazo da reserva: ${new Date(order.expiresAt).toLocaleString("pt-BR")}`}
           />
         )}
     </>
@@ -381,6 +382,7 @@ function ReservationCard({
   }
 
   function cancel(current: BuyerOrder) {
+    if (!purchaseCancellationAvailable(current)) return;
     Alert.alert(
       "Cancelar reserva?",
       "As cotas reservadas poderão ser liberadas para outros compradores.",
@@ -425,13 +427,19 @@ function ReservationCard({
           <ReservationSummary order={order} />
           {active ? (
             <>
-              <Notice message="A reserva não é pagamento. Nenhuma cobrança será iniciada neste módulo." />
-              <Button
-                secondary
-                disabled={working || checking}
-                title="Cancelar reserva"
-                onPress={() => cancel(order)}
-              />
+              {purchaseCancellationAvailable(order) ? (
+                <>
+                  <Notice message="A reserva não é pagamento. Nenhuma cobrança será iniciada neste módulo." />
+                  <Button
+                    secondary
+                    disabled={working || checking}
+                    title="Cancelar reserva"
+                    onPress={() => cancel(order)}
+                  />
+                </>
+              ) : (
+                <Notice message="Consulte o status do pagamento no pedido. A SorteX não cancela cobranças." />
+              )}
             </>
           ) : null}
           {onOrder && (
@@ -647,10 +655,12 @@ export function NativeBuyerOrder({
   client,
   orderId,
   totalNumbers,
+  onCampaign,
 }: {
   client: SortexClient;
   orderId: string;
   totalNumbers?: number;
+  onCampaign?: (campaign: BuyerOrder["campaign"]) => void;
 }) {
   const { status: signed, user } = useSyncExternalStore(
     client.subscribe,
@@ -669,6 +679,7 @@ export function NativeBuyerOrder({
       buyerId={user.id}
       orderId={orderId}
       totalNumbers={totalNumbers}
+      onCampaign={onCampaign}
     />
   );
 }
@@ -678,11 +689,13 @@ function OrderCard({
   buyerId,
   orderId,
   totalNumbers,
+  onCampaign,
 }: {
   client: SortexClient;
   buyerId: string;
   orderId: string;
   totalNumbers?: number;
+  onCampaign?: (campaign: BuyerOrder["campaign"]) => void;
 }) {
   const api = useMemo(
     () => new BuyerPurchases(client, buyerId),
@@ -724,6 +737,13 @@ function OrderCard({
               buyerId={buyerId}
               order={data.order}
               onOrderChanged={() => setReload((value) => value + 1)}
+            />
+          )}
+          {onCampaign && (
+            <Button
+              secondary
+              title="Voltar à campanha"
+              onPress={() => onCampaign(data.order.campaign)}
             />
           )}
           <Text style={s.label}>Títulos confirmados</Text>
