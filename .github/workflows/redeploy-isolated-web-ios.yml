@@ -1,0 +1,21 @@
+# Registro apenas. Esta cópia nunca executa nem aciona a versão do QA.
+name: SorteX QA - registro de execução manual
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Selecione a branch de QA e revise a operação nessa branch
+        required: true
+        default: plan
+        type: choice
+        options: [plan]
+
+permissions: {}
+
+jobs:
+  registration-only:
+    if: ${{ false }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
